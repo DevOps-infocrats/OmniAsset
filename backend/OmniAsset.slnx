@@ -1,0 +1,8 @@
+<Solution>
+  <Project Path="../agent/OmniAsset.Agent/OmniAsset.Agent.csproj" />
+  <Project Path="../tests/OmniAsset.Tests/OmniAsset.Tests.csproj" />
+  <Project Path="OmniAsset.Api/OmniAsset.Api.csproj" />
+  <Project Path="OmniAsset.Application/OmniAsset.Application.csproj" />
+  <Project Path="OmniAsset.Domain/OmniAsset.Domain.csproj" />
+  <Project Path="OmniAsset.Infrastructure/OmniAsset.Infrastructure.csproj" />
+</Solution>

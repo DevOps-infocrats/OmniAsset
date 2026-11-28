@@ -1,0 +1,91 @@
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using OmniAsset.Application.DTOs;
+using OmniAsset.Application.Services;
+using OmniAsset.Domain.Enums;
+
+namespace OmniAsset.Api.Controllers;
+
+[ApiController]
+[Route("api/v1/assets")]
+[Authorize]
+public class AssetsController : ControllerBase
+{
+    private readonly IAssetService _assetService;
+
+    public AssetsController(IAssetService assetService)
+    {
+        _assetService = assetService;
+    }
+
+    [HttpGet]
+    [ProducesResponseType(typeof(List<AssetDto>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> GetAssets(
+        [FromQuery] string? search,
+        [FromQuery] string? assetType,
+        [FromQuery] AssetStatus? status,
+        [FromQuery] Guid? employeeId,
+        [FromQuery] int page = 1,
+        [FromQuery] int pageSize = 50)
+    {
+        var list = await _assetService.GetAssetsAsync(search, assetType, status, employeeId, page, pageSize);
+        var total = await _assetService.GetAssetCountAsync(search, assetType, status, employeeId);
+        return Ok(new { data = list, total, page, pageSize });
+    }
+
+    [HttpGet("{id:guid}")]
+    [ProducesResponseType(typeof(AssetDto), StatusCodes.Status200OK)]
+    public async Task<IActionResult> GetAssetById(Guid id)
+    {
+        var result = await _assetService.GetAssetByIdAsync(id);
+        return Ok(result);
+    }
+
+    [HttpPost]
+    [ProducesResponseType(typeof(AssetDto), StatusCodes.Status201Created)]
+    public async Task<IActionResult> CreateAsset([FromBody] CreateAssetDto dto)
+    {
+        var result = await _assetService.CreateAssetAsync(dto);
+        return CreatedAtAction(nameof(GetAssetById), new { id = result.Id }, result);
+    }
+
+    [HttpPut("{id:guid}")]
+    [ProducesResponseType(typeof(AssetDto), StatusCodes.Status200OK)]
+    public async Task<IActionResult> UpdateAsset(Guid id, [FromBody] UpdateAssetDto dto)
+    {
+        var result = await _assetService.UpdateAssetAsync(id, dto);
+        return Ok(result);
+    }
+
+    [HttpPost("{id:guid}/assign")]
+    [ProducesResponseType(typeof(AssetDto), StatusCodes.Status200OK)]
+    public async Task<IActionResult> AssignAsset(Guid id, [FromBody] AssignAssetDto dto)
+    {
+        var result = await _assetService.AssignAssetAsync(id, dto);
+        return Ok(result);
+    }
+
+    [HttpPost("{id:guid}/return")]
+    [ProducesResponseType(typeof(AssetDto), StatusCodes.Status200OK)]
+    public async Task<IActionResult> ReturnAsset(Guid id, [FromBody] ReturnAssetDto dto)
+    {
+        var result = await _assetService.ReturnAssetAsync(id, dto);
+        return Ok(result);
+    }
+
+    [HttpGet("{id:guid}/history")]
+    [ProducesResponseType(typeof(List<AssetAssignmentHistoryDto>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> GetAssetHistory(Guid id)
+    {
+        var result = await _assetService.GetAssignmentHistoryAsync(id);
+        return Ok(result);
+    }
+
+    [HttpDelete("{id:guid}")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    public async Task<IActionResult> DeleteAsset(Guid id)
+    {
+        await _assetService.DeleteAssetAsync(id);
+        return NoContent();
+    }
+}

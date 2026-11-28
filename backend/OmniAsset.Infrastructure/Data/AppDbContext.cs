@@ -1,0 +1,312 @@
+using System.Linq.Expressions;
+using Microsoft.EntityFrameworkCore;
+using OmniAsset.Application.Common;
+using OmniAsset.Domain.Common;
+using OmniAsset.Domain.Entities;
+using OmniAsset.Domain.Enums;
+
+namespace OmniAsset.Infrastructure.Data;
+
+public class AppDbContext : DbContext, IAppDbContext
+{
+    private readonly ITenantContext _tenantContext;
+
+    public AppDbContext(DbContextOptions<AppDbContext> options, ITenantContext tenantContext)
+        : base(options)
+    {
+        _tenantContext = tenantContext;
+    }
+
+    // Platform-level sets
+    public DbSet<Tenant> Tenants => Set<Tenant>();
+    public DbSet<TenantSettings> TenantSettings => Set<TenantSettings>();
+    public DbSet<FeatureSettings> FeatureSettings => Set<FeatureSettings>();
+    public DbSet<PlatformUser> PlatformUsers => Set<PlatformUser>();
+    public DbSet<PlatformAuditLog> PlatformAuditLogs => Set<PlatformAuditLog>();
+    public DbSet<LicensePlan> LicensePlans => Set<LicensePlan>();
+    public DbSet<TenantSubscription> TenantSubscriptions => Set<TenantSubscription>();
+
+    // Users and Memberships
+    public DbSet<User> Users => Set<User>();
+    public DbSet<TenantUserMembership> TenantUserMemberships => Set<TenantUserMembership>();
+    public DbSet<RefreshToken> RefreshTokens => Set<RefreshToken>();
+
+    // Organization entities
+    public DbSet<Department> Departments => Set<Department>();
+    public DbSet<Project> Projects => Set<Project>();
+    public DbSet<Employee> Employees => Set<Employee>();
+    public DbSet<ChangeApprovalRequest> ChangeApprovalRequests => Set<ChangeApprovalRequest>();
+
+    // Asset entities
+    public DbSet<Asset> Assets => Set<Asset>();
+    public DbSet<AssetAssignmentHistory> AssetAssignmentHistories => Set<AssetAssignmentHistory>();
+
+    // Endpoint monitoring & telemetry
+    public DbSet<Device> Devices => Set<Device>();
+    public DbSet<DeviceEnrollment> DeviceEnrollments => Set<DeviceEnrollment>();
+    public DbSet<DeviceCredential> DeviceCredentials => Set<DeviceCredential>();
+    public DbSet<DeviceHeartbeat> DeviceHeartbeats => Set<DeviceHeartbeat>();
+    public DbSet<DeviceLocation> DeviceLocations => Set<DeviceLocation>();
+    public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
+
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    {
+        base.OnModelCreating(modelBuilder);
+
+        // 1. Unique and composite constraints
+        modelBuilder.Entity<Tenant>(b =>
+        {
+            b.HasKey(t => t.Id);
+            b.HasIndex(t => t.TenantKey).IsUnique();
+            b.Property(t => t.TenantKey).HasMaxLength(64).IsRequired();
+            b.Property(t => t.Name).HasMaxLength(128).IsRequired();
+            b.Property(t => t.DisplayName).HasMaxLength(128).IsRequired();
+
+            b.HasOne(t => t.Settings)
+                .WithOne(s => s.Tenant)
+                .HasForeignKey<TenantSettings>(s => s.TenantId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            b.HasOne(t => t.Features)
+                .WithOne(f => f.Tenant)
+                .HasForeignKey<FeatureSettings>(f => f.TenantId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            b.HasOne(t => t.Subscription)
+                .WithOne(s => s.Tenant)
+                .HasForeignKey<TenantSubscription>(s => s.TenantId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<PlatformUser>(b =>
+        {
+            b.HasKey(p => p.Id);
+            b.HasIndex(p => p.Email).IsUnique();
+            b.Property(p => p.Email).HasMaxLength(256).IsRequired();
+        });
+
+        modelBuilder.Entity<ChangeApprovalRequest>(b =>
+        {
+            b.HasKey(request => request.Id);
+            b.HasIndex(request => new { request.TenantId, request.Status, request.CreatedAtUtc });
+            b.HasIndex(request => new { request.TenantId, request.EntityType, request.EntityId, request.Status });
+            b.Property(request => request.EntityType).HasMaxLength(32).IsRequired();
+            b.Property(request => request.EntityDisplayName).HasMaxLength(256).IsRequired();
+            b.Property(request => request.Action).HasMaxLength(32).IsRequired();
+            b.Property(request => request.Status).HasMaxLength(32).IsRequired();
+            b.Property(request => request.RequestedByEmail).HasMaxLength(256).IsRequired();
+            b.Property(request => request.ReviewedByEmail).HasMaxLength(256);
+            b.Property(request => request.ReviewComment).HasMaxLength(2000);
+            b.HasOne(request => request.Tenant)
+                .WithMany()
+                .HasForeignKey(request => request.TenantId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<User>(b =>
+        {
+            b.HasKey(u => u.Id);
+            b.HasIndex(u => u.Email).IsUnique();
+            b.Property(u => u.Email).HasMaxLength(256).IsRequired();
+        });
+
+        modelBuilder.Entity<TenantUserMembership>(b =>
+        {
+            b.HasKey(m => m.Id);
+            b.HasIndex(m => new { m.TenantId, m.UserId }).IsUnique();
+        });
+
+        modelBuilder.Entity<Employee>(b =>
+        {
+            b.HasKey(e => e.Id);
+            b.HasIndex(e => new { e.TenantId, e.EmployeeCode }).IsUnique();
+            b.HasIndex(e => new { e.TenantId, e.OfficialEmail }).IsUnique();
+            b.Property(e => e.EmployeeCode).HasMaxLength(64).IsRequired();
+            b.Property(e => e.OfficialEmail).HasMaxLength(256).IsRequired();
+            b.Property(e => e.Prefix).HasMaxLength(32);
+            b.Property(e => e.FirstName).HasMaxLength(128);
+            b.Property(e => e.MiddleName).HasMaxLength(128);
+            b.Property(e => e.LastName).HasMaxLength(128);
+            b.Property(e => e.BiometricId).HasMaxLength(128);
+            b.Property(e => e.Gender).HasMaxLength(64);
+            b.Property(e => e.BloodGroup).HasMaxLength(32);
+            b.Property(e => e.Nationality).HasMaxLength(128);
+            b.Property(e => e.EmploymentType).HasMaxLength(128);
+            b.Property(e => e.EmploymentStatusText).HasMaxLength(128);
+            b.Property(e => e.Company).HasMaxLength(256);
+            b.Property(e => e.BusinessUnit).HasMaxLength(256);
+            b.Property(e => e.DepartmentName).HasMaxLength(256);
+            b.Property(e => e.SubDepartment).HasMaxLength(256);
+            b.Property(e => e.Region).HasMaxLength(256);
+            b.Property(e => e.Branch).HasMaxLength(256);
+            b.Property(e => e.SubBranch).HasMaxLength(256);
+            b.Property(e => e.JobRole).HasMaxLength(256);
+            b.Property(e => e.Level).HasMaxLength(128);
+            b.Property(e => e.SkillType).HasMaxLength(128);
+            b.Property(e => e.ReportingManagerName).HasMaxLength(256);
+            b.Property(e => e.FunctionalManagerName).HasMaxLength(256);
+            b.Property(e => e.EmployeeOtherStatusId).HasMaxLength(128);
+            b.Property(e => e.ISDCode).HasMaxLength(16);
+            b.Property(e => e.EmployeeSeparationReason).HasMaxLength(512);
+            b.Property(e => e.OrganizationSeparationReason).HasMaxLength(512);
+            b.Property(e => e.SettlementSeparationReason).HasMaxLength(512);
+            b.Property(e => e.UniquePositionCode).HasMaxLength(128);
+            b.Property(e => e.OriginalUniquePositionCode).HasMaxLength(128);
+            b.Property(e => e.BlacklistReason).HasMaxLength(512);
+            b.Property(e => e.OtherStatusRemarks).HasMaxLength(4000);
+            b.Property(e => e.BlacklistComments).HasMaxLength(4000);
+
+            b.HasOne(e => e.Department)
+                .WithMany(d => d.Employees)
+                .HasForeignKey(e => e.DepartmentId)
+                .OnDelete(DeleteBehavior.SetNull);
+
+            b.HasOne(e => e.Project)
+                .WithMany(p => p.Employees)
+                .HasForeignKey(e => e.ProjectId)
+                .OnDelete(DeleteBehavior.SetNull);
+        });
+
+        modelBuilder.Entity<Asset>(b =>
+        {
+            b.HasKey(a => a.Id);
+            b.HasIndex(a => new { a.TenantId, a.AssetId }).IsUnique();
+            b.Property(a => a.AssetId).HasMaxLength(64).IsRequired();
+            b.Property(a => a.NormalizedHostname).HasMaxLength(64).IsRequired();
+            b.Property(a => a.AssetType).HasMaxLength(100).IsRequired();
+            b.Property(a => a.Manufacturer).HasMaxLength(200);
+            b.Property(a => a.Model).HasMaxLength(200);
+            b.Property(a => a.SerialNumber).HasMaxLength(200);
+            b.Property(a => a.AssetSubType).HasMaxLength(200);
+            b.Property(a => a.Location).HasMaxLength(300);
+            b.Property(a => a.RackPosition).HasMaxLength(100);
+            b.Property(a => a.MACAddress).HasMaxLength(50);
+            b.Property(a => a.IPAddress).HasMaxLength(45);
+            b.Property(a => a.FirmwareVersion).HasMaxLength(100);
+            b.Property(a => a.SoftwareVersion).HasMaxLength(100);
+            b.Property(a => a.Capacity).HasMaxLength(100);
+            b.Property(a => a.PowerRating).HasMaxLength(100);
+            b.Property(a => a.PartNumber).HasMaxLength(200);
+            b.Property(a => a.Vendor).HasMaxLength(200);
+            b.Property(a => a.PurchaseOrderNumber).HasMaxLength(100);
+            b.Property(a => a.Currency).HasMaxLength(10);
+            b.Property(a => a.PurchaseCost).HasPrecision(18, 2);
+
+            b.HasOne(a => a.Employee)
+                .WithMany(e => e.AssignedAssets)
+                .HasForeignKey(a => a.EmployeeId)
+                .OnDelete(DeleteBehavior.SetNull);
+
+            b.HasOne(a => a.Device)
+                .WithOne(d => d.Asset)
+                .HasForeignKey<Asset>(a => a.DeviceId)
+                .OnDelete(DeleteBehavior.SetNull);
+        });
+
+        modelBuilder.Entity<AssetAssignmentHistory>(b =>
+        {
+            b.HasKey(h => h.Id);
+            b.HasIndex(h => h.AssignmentConfirmationTokenHash)
+                .IsUnique()
+                .HasFilter("[AssignmentConfirmationTokenHash] IS NOT NULL");
+            b.HasIndex(h => h.ReturnTokenHash)
+                .IsUnique()
+                .HasFilter("[ReturnTokenHash] IS NOT NULL");
+            b.Property(h => h.AssignmentConfirmationTokenHash).HasMaxLength(64);
+            b.Property(h => h.ReturnTokenHash).HasMaxLength(64);
+            b.Property(h => h.ReturnRemarks).HasMaxLength(2000);
+        });
+
+        modelBuilder.Entity<Device>(b =>
+        {
+            b.HasKey(d => d.Id);
+            b.HasIndex(d => new { d.TenantId, d.Hostname });
+            b.HasIndex(d => new { d.TenantId, d.SystemSerialNumber });
+
+            b.HasOne(d => d.Credential)
+                .WithOne(c => c.Device)
+                .HasForeignKey<DeviceCredential>(c => c.DeviceId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<DeviceEnrollment>(b =>
+        {
+            b.HasKey(e => e.Id);
+            b.HasIndex(e => e.EnrollmentToken).IsUnique();
+        });
+
+        modelBuilder.Entity<DeviceHeartbeat>(b =>
+        {
+            b.HasKey(h => h.Id);
+            b.HasIndex(h => new { h.TenantId, h.DeviceId, h.TimestampUtc });
+        });
+
+        modelBuilder.Entity<DeviceLocation>(b =>
+        {
+            b.HasKey(l => l.Id);
+            b.HasIndex(l => new { l.TenantId, l.DeviceId, l.TimestampUtc });
+        });
+
+        modelBuilder.Entity<AuditLog>(b =>
+        {
+            b.HasKey(a => a.Id);
+            b.HasIndex(a => new { a.TenantId, a.CreatedAtUtc });
+        });
+
+        // 2. Apply EF Core Global Query Filter for all entities implementing ITenantScoped
+        var filterMethod = typeof(AppDbContext).GetMethod(nameof(ConfigureTenantFilter), System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+        foreach (var entityType in modelBuilder.Model.GetEntityTypes())
+        {
+            if (typeof(ITenantScoped).IsAssignableFrom(entityType.ClrType))
+            {
+                var genericMethod = filterMethod!.MakeGenericMethod(entityType.ClrType);
+                genericMethod.Invoke(this, new object[] { modelBuilder });
+            }
+        }
+    }
+
+    public Guid? CurrentTenantId => _tenantContext.CurrentTenantId;
+    public bool IsPlatformAdmin => _tenantContext.IsPlatformAdmin;
+
+    private void ConfigureTenantFilter<TEntity>(ModelBuilder modelBuilder) where TEntity : class, ITenantScoped
+    {
+        if (typeof(Asset).IsAssignableFrom(typeof(TEntity))
+            || typeof(Employee).IsAssignableFrom(typeof(TEntity)))
+        {
+            modelBuilder.Entity<TEntity>().HasQueryFilter(e =>
+                !EF.Property<bool>(e, "IsDeleted")
+                && (IsPlatformAdmin || (CurrentTenantId != null && e.TenantId == CurrentTenantId)));
+            return;
+        }
+
+        modelBuilder.Entity<TEntity>().HasQueryFilter(e =>
+            IsPlatformAdmin || (CurrentTenantId != null && e.TenantId == CurrentTenantId));
+    }
+
+    public override Task<int> SaveChangesAsync(CancellationToken cancellationToken = default)
+    {
+        var entries = ChangeTracker.Entries<BaseEntity>();
+        var currentTenantId = _tenantContext.CurrentTenantId;
+
+        foreach (var entry in entries)
+        {
+            if (entry.State == EntityState.Added)
+            {
+                if (entry.Entity.CreatedAtUtc == default)
+                    entry.Entity.CreatedAtUtc = DateTime.UtcNow;
+
+                // Auto-stamp TenantId if entity is ITenantScoped and TenantId was not explicitly set
+                if (entry.Entity is ITenantScoped tenantScoped && tenantScoped.TenantId == Guid.Empty && currentTenantId.HasValue)
+                {
+                    tenantScoped.TenantId = currentTenantId.Value;
+                }
+            }
+            else if (entry.State == EntityState.Modified)
+            {
+                entry.Entity.UpdatedAtUtc = DateTime.UtcNow;
+            }
+        }
+
+        return base.SaveChangesAsync(cancellationToken);
+    }
+}

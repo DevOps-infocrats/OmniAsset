@@ -1,0 +1,50 @@
+﻿# .NET build artifacts
+**/bin/
+**/obj/
+**/publish/
+.vs/
+
+# Angular / Node
+**/node_modules/
+**/dist/
+**/.angular/
+**/coverage/
+
+# Sensitive configuration
+**/appsettings.json
+**/appsettings.Development.json
+**/appsettings.*.json
+!**/appsettings.example.json
+**/.env
+**/.env.*
+!**/.env.example
+
+# Certificates and private keys
+*.pfx
+*.p12
+*.pem
+*.key
+
+# Database files - backup separately
+*.mdf
+*.ldf
+*.bak
+*.db
+*.sqlite
+*.sqlite3
+
+# Local source snapshots
+backup-before-bulk-import/
+
+# Logs and crash dumps
+*.log
+hs_err_pid*
+replay_pid*
+
+# IDE and OS files
+.vs/
+.idea/
+.DS_Store
+Thumbs.db
+*.user
+*.suo

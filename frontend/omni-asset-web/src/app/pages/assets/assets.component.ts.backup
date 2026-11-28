@@ -1,0 +1,370 @@
+import { Component, OnInit, signal } from '@angular/core';
+import { CommonModule } from '@angular/common';
+import { FormsModule } from '@angular/forms';
+import { AssetService, EmployeeService } from '../../services/api.services';
+import { AssetDto, CreateAssetDto, AssetAssignmentHistoryDto, EmployeeDto } from '../../models/models';
+
+@Component({
+  selector: 'app-assets',
+  standalone: true,
+  imports: [CommonModule, FormsModule],
+  template: `
+    <div class="assets-page">
+      <div class="page-header">
+        <div>
+          <h2>IT Assets Catalog</h2>
+          <p class="subtitle">Hardware lifecycle management with exact asset tagging and normalized OS hostnames</p>
+        </div>
+        <button class="btn btn-primary" (click)="openCreateModal()">+ Add New Asset</button>
+      </div>
+
+      <!-- Filters -->
+      <div class="card mb-3 filter-bar">
+        <input type="text" [(ngModel)]="searchTerm" (ngModelChange)="loadAssets()" placeholder="Search by tag, hostname, serial, model..." class="search-input" />
+        <select [(ngModel)]="statusFilter" (ngModelChange)="loadAssets()" class="filter-select">
+          <option [ngValue]="null">All Statuses</option>
+          <option [ngValue]="1">In Stock</option>
+          <option [ngValue]="2">Assigned</option>
+          <option [ngValue]="3">In Maintenance</option>
+          <option [ngValue]="4">Retired</option>
+        </select>
+      </div>
+
+      <!-- Assets Table -->
+      <div class="card">
+        <div class="table-container">
+          <table>
+            <thead>
+              <tr>
+                <th>Asset Tag</th>
+                <th>Normalized Hostname</th>
+                <th>Type / Model</th>
+                <th>Serial Number</th>
+                <th>Status</th>
+                <th>Custodian</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (a of assets(); track a.id) {
+                <tr>
+                  <td><strong>{{ a.assetId }}</strong></td>
+                  <td><code>{{ a.normalizedHostname }}</code></td>
+                  <td>{{ a.manufacturer }} {{ a.model }} <small class="text-muted">({{ a.assetType }})</small></td>
+                  <td><code>{{ a.serialNumber }}</code></td>
+                  <td>
+                    <span class="badge" [ngClass]="{
+                      'badge-success': a.status === 1,
+                      'badge-primary': a.status === 2,
+                      'badge-warning': a.status === 3,
+                      'badge-danger': a.status >= 4
+                    }">
+                      {{ a.status === 1 ? 'In Stock' : a.status === 2 ? 'Assigned' : a.status === 3 ? 'Maintenance' : 'Disposed' }}
+                    </span>
+                  </td>
+                  <td>
+                    @if (a.employeeName) {
+                      <span>{{ a.employeeName }}</span>
+                    } @else {
+                      <span class="text-muted">— Unassigned —</span>
+                    }
+                  </td>
+                  <td class="action-buttons">
+                    @if (a.status === 1) {
+                      <button class="btn btn-primary btn-sm" (click)="openAssignModal(a)">Assign</button>
+                    } @else if (a.status === 2) {
+                      <button class="btn btn-secondary btn-sm" (click)="openReturnModal(a)">Return</button>
+                    }
+                    <button class="btn btn-secondary btn-sm" (click)="viewHistory(a)">History</button>
+                  </td>
+                </tr>
+              } @empty {
+                <tr>
+                  <td colspan="7" class="text-center text-muted py-4">No assets found matching filters.</td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Create Asset Modal -->
+      @if (showCreateModal()) {
+        <div class="modal-backdrop">
+          <div class="modal-card">
+            <h3>Add New IT Asset</h3>
+            <p class="subtitle mb-3">Enterprise Asset IDs are preserved exactly as labeled on hardware tags.</p>
+
+            <form (ngSubmit)="onCreateAsset()">
+              <div class="form-group">
+                <label>Exact Enterprise Asset Tag</label>
+                <input type="text" [(ngModel)]="newAsset.assetId" name="assetId" (ngModelChange)="onTagInput()" placeholder="e.g. TIPL/BN3/13399 or ASSET-0012" required />
+                <small class="hint">Calculated Hostname Preview: <code>{{ previewHostname() }}</code></small>
+              </div>
+
+              <div class="grid-2">
+                <div class="form-group">
+                  <label>Asset Type</label>
+                  <select [(ngModel)]="newAsset.assetType" name="assetType">
+                    <option value="Laptop">Laptop</option>
+                    <option value="Desktop">Desktop</option>
+                    <option value="Workstation">Workstation</option>
+                    <option value="Server">Server</option>
+                    <option value="Tablet">Tablet</option>
+                  </select>
+                </div>
+                <div class="form-group">
+                  <label>Manufacturer</label>
+                  <input type="text" [(ngModel)]="newAsset.manufacturer" name="manufacturer" placeholder="Lenovo, Dell, Apple" required />
+                </div>
+              </div>
+
+              <div class="grid-2">
+                <div class="form-group">
+                  <label>Model</label>
+                  <input type="text" [(ngModel)]="newAsset.model" name="model" placeholder="ThinkPad T14s, Latitude 7420" required />
+                </div>
+                <div class="form-group">
+                  <label>Serial Number</label>
+                  <input type="text" [(ngModel)]="newAsset.serialNumber" name="serialNumber" placeholder="SN12345678" required />
+                </div>
+              </div>
+
+              <div class="modal-actions">
+                <button type="button" class="btn btn-secondary" (click)="showCreateModal.set(false)">Cancel</button>
+                <button type="submit" class="btn btn-primary">Save Asset</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      }
+
+      <!-- Assign Modal -->
+      @if (selectedAssetForAssign()) {
+        <div class="modal-backdrop">
+          <div class="modal-card">
+            <h3>Assign Asset: {{ selectedAssetForAssign()!.assetId }}</h3>
+            <p class="subtitle mb-3">Select employee custodian from current tenant directory.</p>
+
+            <div class="form-group">
+              <label>Assign To Employee</label>
+              <select [(ngModel)]="selectedEmployeeId">
+                <option value="">-- Choose Employee --</option>
+                @for (e of employees(); track e.id) {
+                  <option [value]="e.id">{{ e.fullName }} ({{ e.employeeCode }}) — {{ e.designation }}</option>
+                }
+              </select>
+            </div>
+
+            <div class="form-group">
+              <label>Assignment Remarks</label>
+              <input type="text" [(ngModel)]="assignmentRemarks" placeholder="Deployment reason or ticket ID" />
+            </div>
+
+            <div class="modal-actions">
+              <button class="btn btn-secondary" (click)="selectedAssetForAssign.set(null)">Cancel</button>
+              <button class="btn btn-primary" (click)="confirmAssign()" [disabled]="!selectedEmployeeId">Confirm Assignment</button>
+            </div>
+          </div>
+        </div>
+      }
+
+      <!-- Return Modal -->
+      @if (selectedAssetForReturn()) {
+        <div class="modal-backdrop">
+          <div class="modal-card">
+            <h3>Return Asset to Stock</h3>
+            <p class="subtitle mb-3">Return {{ selectedAssetForReturn()!.assetId }} from {{ selectedAssetForReturn()!.employeeName }}</p>
+
+            <div class="form-group">
+              <label>Return Remarks</label>
+              <input type="text" [(ngModel)]="returnRemarks" placeholder="Condition check, end of contract, etc." />
+            </div>
+
+            <div class="modal-actions">
+              <button class="btn btn-secondary" (click)="selectedAssetForReturn.set(null)">Cancel</button>
+              <button class="btn btn-primary" (click)="confirmReturn()">Confirm Return</button>
+            </div>
+          </div>
+        </div>
+      }
+
+      <!-- History Modal -->
+      @if (historyAsset()) {
+        <div class="modal-backdrop">
+          <div class="modal-card" style="max-width: 650px;">
+            <h3>Assignment & Transfer Trail</h3>
+            <p class="subtitle mb-3">Asset: {{ historyAsset()!.assetId }} ({{ historyAsset()!.manufacturer }} {{ historyAsset()!.model }})</p>
+
+            <div class="history-list">
+              @for (h of histories(); track h.id) {
+                <div class="history-item">
+                  <div class="history-header">
+                    <strong>{{ h.employeeName }}</strong> ({{ h.employeeCode }})
+                    <span class="badge" [class.badge-success]="!h.returnedAtUtc" [class.badge-neutral]="h.returnedAtUtc">
+                      {{ h.returnedAtUtc ? 'Returned' : 'Currently Active' }}
+                    </span>
+                  </div>
+                  <small class="text-muted">
+                    Assigned: {{ h.assignedAtUtc | date:'medium' }}
+                    @if (h.returnedAtUtc) {
+                      • Returned: {{ h.returnedAtUtc | date:'medium' }}
+                    }
+                  </small>
+                  @if (h.remarks) {
+                    <p class="history-remarks mt-1"><em>Note:</em> {{ h.remarks }}</p>
+                  }
+                </div>
+              } @empty {
+                <p class="text-muted text-center py-3">No previous assignment records.</p>
+              }
+            </div>
+
+            <div class="modal-actions">
+              <button class="btn btn-secondary" (click)="historyAsset.set(null)">Close</button>
+            </div>
+          </div>
+        </div>
+      }
+    </div>
+  `,
+  styles: [`
+    .assets-page { padding: 1.5rem; max-width: 1200px; margin: 0 auto; }
+    .page-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.5rem; }
+    .subtitle { color: var(--text-muted); font-size: 0.85rem; }
+    .filter-bar { display: flex; gap: 1rem; align-items: center; }
+    .search-input { flex: 1; }
+    .filter-select { width: 180px; }
+    .mb-3 { margin-bottom: 1rem; }
+    .mt-1 { margin-top: 0.25rem; }
+    .py-4 { padding: 1.5rem 0; }
+    .text-muted { color: var(--text-muted); }
+    .action-buttons { display: flex; gap: 0.35rem; }
+    .form-group { margin-bottom: 1rem; display: flex; flex-direction: column; }
+    .form-group label { font-size: 0.85rem; font-weight: 600; margin-bottom: 0.25rem; }
+    .hint { font-size: 0.75rem; color: var(--text-muted); margin-top: 0.2rem; }
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
+    .modal-actions { display: flex; justify-content: flex-end; gap: 0.75rem; margin-top: 1.5rem; }
+    .history-list { display: flex; flex-direction: column; gap: 0.75rem; max-height: 400px; overflow-y: auto; }
+    .history-item { padding: 0.75rem; border: 1px solid var(--border); border-radius: var(--radius); }
+    .history-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.25rem; }
+    .history-remarks { font-size: 0.85rem; color: #475569; }
+  `]
+})
+export class AssetsComponent implements OnInit {
+  assets = signal<AssetDto[]>([]);
+  employees = signal<EmployeeDto[]>([]);
+  searchTerm = '';
+  statusFilter: number | null = null;
+
+  showCreateModal = signal<boolean>(false);
+  previewHostname = signal<string>('ASSET-NODE');
+  selectedAssetForAssign = signal<AssetDto | null>(null);
+  selectedAssetForReturn = signal<AssetDto | null>(null);
+  historyAsset = signal<AssetDto | null>(null);
+  histories = signal<AssetAssignmentHistoryDto[]>([]);
+
+  selectedEmployeeId = '';
+  assignmentRemarks = '';
+  returnRemarks = '';
+
+  newAsset: CreateAssetDto = {
+    assetId: '',
+    assetType: 'Laptop',
+    manufacturer: '',
+    model: '',
+    serialNumber: '',
+    condition: 1,
+    status: 1
+  };
+
+  constructor(private assetService: AssetService, private empService: EmployeeService) {}
+
+  ngOnInit(): void {
+    this.loadAssets();
+    this.empService.getEmployees().subscribe(res => this.employees.set(res.data));
+  }
+
+  loadAssets(): void {
+    this.assetService.getAssets(this.searchTerm, this.statusFilter ?? undefined).subscribe(res => {
+      this.assets.set(res.data);
+    });
+  }
+
+  openCreateModal(): void {
+    this.newAsset = {
+      assetId: '',
+      assetType: 'Laptop',
+      manufacturer: '',
+      model: '',
+      serialNumber: '',
+      condition: 1,
+      status: 1
+    };
+    this.previewHostname.set('ASSET-NODE');
+    this.showCreateModal.set(true);
+  }
+
+  onTagInput(): void {
+    const raw = this.newAsset.assetId;
+    if (!raw) {
+      this.previewHostname.set('ASSET-NODE');
+      return;
+    }
+    const normalized = raw.replace(/[/\\_\s\.]+/g, '-').replace(/[^A-Za-z0-9\-]/g, '').replace(/^-+|-+$/g, '').toUpperCase();
+    this.previewHostname.set(normalized || 'ASSET-NODE');
+  }
+
+  onCreateAsset(): void {
+    if (!this.newAsset.assetId || !this.newAsset.manufacturer || !this.newAsset.serialNumber) return;
+    this.assetService.createAsset(this.newAsset).subscribe({
+      next: () => {
+        this.showCreateModal.set(false);
+        this.loadAssets();
+      },
+      error: err => alert(err.error?.message || 'Failed to create asset.')
+    });
+  }
+
+  openAssignModal(a: AssetDto): void {
+    this.selectedAssetForAssign.set(a);
+    this.selectedEmployeeId = '';
+    this.assignmentRemarks = '';
+  }
+
+  confirmAssign(): void {
+    const a = this.selectedAssetForAssign();
+    if (!a || !this.selectedEmployeeId) return;
+
+    this.assetService.assignAsset(a.id, this.selectedEmployeeId, this.assignmentRemarks).subscribe({
+      next: () => {
+        this.selectedAssetForAssign.set(null);
+        this.loadAssets();
+      },
+      error: err => alert(err.error?.message || 'Assignment failed.')
+    });
+  }
+
+  openReturnModal(a: AssetDto): void {
+    this.selectedAssetForReturn.set(a);
+    this.returnRemarks = '';
+  }
+
+  confirmReturn(): void {
+    const a = this.selectedAssetForReturn();
+    if (!a) return;
+
+    this.assetService.returnAsset(a.id, this.returnRemarks).subscribe({
+      next: () => {
+        this.selectedAssetForReturn.set(null);
+        this.loadAssets();
+      },
+      error: err => alert(err.error?.message || 'Return failed.')
+    });
+  }
+
+  viewHistory(a: AssetDto): void {
+    this.historyAsset.set(a);
+    this.assetService.getAssetHistory(a.id).subscribe(data => this.histories.set(data));
+  }
+}
