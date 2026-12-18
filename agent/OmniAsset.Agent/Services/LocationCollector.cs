@@ -11,11 +11,16 @@ public sealed class LocationCollector : IDisposable
     private static readonly Guid LatitudeLongitudeReportId = new("7FED806D-0EF8-4F07-80AC-36A0BEAE3134");
     private readonly HttpClient _httpClient;
     private readonly ILogger<LocationCollector> _logger;
+    private readonly Func<CancellationToken, Task<(LocationSample? Sample, string? Reason)>>? _windowsLocationOverride;
 
-    public LocationCollector(HttpClient httpClient, ILogger<LocationCollector> logger)
+    public LocationCollector(
+        HttpClient httpClient,
+        ILogger<LocationCollector> logger,
+        Func<CancellationToken, Task<(LocationSample? Sample, string? Reason)>>? windowsLocationOverride = null)
     {
         _httpClient = httpClient;
         _logger = logger;
+        _windowsLocationOverride = windowsLocationOverride;
     }
 
     public void Dispose() => _httpClient.Dispose();
@@ -24,9 +29,25 @@ public sealed class LocationCollector : IDisposable
         bool allowIpGeolocationFallback,
         CancellationToken cancellationToken = default)
     {
-        var windowsLocation = TryGetWindowsLocation();
-        if (windowsLocation != null || !allowIpGeolocationFallback)
+        var (windowsLocation, fallbackReason) = _windowsLocationOverride != null
+            ? await _windowsLocationOverride(cancellationToken)
+            : await TryGetWindowsLocationWithSessionAsync(cancellationToken);
+
+        if (windowsLocation != null)
+        {
+            _logger.LogInformation(
+                "Location poll succeeded: Source=WindowsLocationApi, AccuracyMeters={Accuracy}",
+                windowsLocation.AccuracyMeters?.ToString("F1") ?? "unknown");
             return windowsLocation;
+        }
+
+        if (!allowIpGeolocationFallback)
+        {
+            _logger.LogWarning(
+                "Location poll skipped IP fallback (AllowIpGeolocationFallback=false). FallbackReason={Reason}",
+                fallbackReason ?? "Unavailable");
+            return null;
+        }
 
         try
         {
@@ -41,9 +62,14 @@ public sealed class LocationCollector : IDisposable
                 latitude is < -90 or > 90 ||
                 longitude is < -180 or > 180)
             {
-                _logger.LogWarning("IP geolocation provider returned no valid coordinates.");
+                _logger.LogWarning("IP geolocation provider returned no valid coordinates. FallbackReason={Reason}", fallbackReason);
                 return null;
             }
+
+            _logger.LogInformation(
+                "Location poll used IP fallback: Source=IpGeolocationFallback, AccuracyMeters=null, City={City}, FallbackReason={Reason}",
+                response.City ?? "unknown",
+                fallbackReason ?? "Unknown");
 
             return new LocationSample(
                 TimestampUtc: DateTime.UtcNow,
@@ -57,7 +83,7 @@ public sealed class LocationCollector : IDisposable
         }
         catch (HttpRequestException ex)
         {
-            _logger.LogWarning(ex, "IP geolocation fallback request failed.");
+            _logger.LogWarning(ex, "IP geolocation fallback request failed. FallbackReason={Reason}", fallbackReason);
         }
         catch (JsonException ex)
         {
@@ -71,11 +97,102 @@ public sealed class LocationCollector : IDisposable
         return null;
     }
 
-    private LocationSample? TryGetWindowsLocation()
+    private async Task<(LocationSample? Sample, string? Reason)> TryGetWindowsLocationWithSessionAsync(CancellationToken ct)
     {
         if (!OperatingSystem.IsWindows())
-            return null;
+            return (null, "NonWindowsPlatform");
 
+        // 1. Try active interactive user session first (WinRT Geolocator respects per-user privacy settings in user session)
+        string? sessionReason = null;
+        var helperPath = Path.Combine(AppContext.BaseDirectory, "OmniAsset.WallpaperHelper.exe");
+        if (File.Exists(helperPath))
+        {
+            var userRes = SessionLauncher.LaunchLocationReadInActiveSession(helperPath, _logger);
+            if (userRes != null)
+            {
+                if (userRes.Latitude is double uLat &&
+                    userRes.Longitude is double uLon &&
+                    IsValidCoordinates(uLat, uLon) &&
+                    DateTime.UtcNow - userRes.CapturedAtUtc <= TimeSpan.FromMinutes(3))
+                {
+                    var acc = userRes.AccuracyMeters is double a && double.IsFinite(a) && a >= 0 ? a : (double?)null;
+                    return (new LocationSample(userRes.CapturedAtUtc, uLat, uLon, acc, Provider: 1), null);
+                }
+
+                sessionReason = userRes.Status ?? "NoWifiAdapterOrFix";
+            }
+        }
+
+        // 2. Direct WinRT Geolocator (High accuracy, 18s cold-scan timeout)
+        var (winRtSample, winRtReason) = await TryGetWinRtGeolocatorAsync(ct);
+        if (winRtSample != null)
+            return (winRtSample, null);
+
+        // 3. Legacy COM ILocation fallback with SetDesiredAccuracy(High) + status wait
+        var (comSample, comReason) = TryGetLegacyComLocation();
+        if (comSample != null)
+            return (comSample, null);
+
+        return (null, sessionReason ?? winRtReason ?? comReason ?? "Session0Blocked");
+    }
+
+    private static async Task<(LocationSample? Sample, string? Reason)> TryGetWinRtGeolocatorAsync(CancellationToken ct)
+    {
+        try
+        {
+            var access = await Windows.Devices.Geolocation.Geolocator.RequestAccessAsync().AsTask(ct);
+            if (access != Windows.Devices.Geolocation.GeolocationAccessStatus.Allowed)
+            {
+                var reason = access == Windows.Devices.Geolocation.GeolocationAccessStatus.Denied
+                    ? "LocationAccessDenied"
+                    : "DisabledInWindowsSettings";
+                return (null, reason);
+            }
+
+            var geolocator = new Windows.Devices.Geolocation.Geolocator
+            {
+                DesiredAccuracy = Windows.Devices.Geolocation.PositionAccuracy.High
+            };
+
+            var pos = await geolocator.GetGeopositionAsync(
+                maximumAge: TimeSpan.FromMinutes(2),
+                timeout: TimeSpan.FromSeconds(18)).AsTask(ct);
+
+            var lat = pos.Coordinate.Point.Position.Latitude;
+            var lon = pos.Coordinate.Point.Position.Longitude;
+            if (!IsValidCoordinates(lat, lon))
+                return (null, "InvalidCoordinates");
+
+            var acc = double.IsFinite(pos.Coordinate.Accuracy) && pos.Coordinate.Accuracy >= 0
+                ? pos.Coordinate.Accuracy
+                : (double?)null;
+
+            return (new LocationSample(DateTime.UtcNow, lat, lon, acc, Provider: 1), null);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (TimeoutException)
+        {
+            return (null, "Timeout");
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return (null, "LocationAccessDenied");
+        }
+        catch (COMException ex) when (ex.HResult == unchecked((int)0x80070005))
+        {
+            return (null, "Session0Blocked");
+        }
+        catch
+        {
+            return (null, "NoWifiAdapterOrFix");
+        }
+    }
+
+    private (LocationSample? Sample, string? Reason) TryGetLegacyComLocation()
+    {
         object? reportObject = null;
         ILocation? location = null;
 
@@ -83,23 +200,35 @@ public sealed class LocationCollector : IDisposable
         {
             location = (ILocation)new NativeLocation();
             var reportType = LatitudeLongitudeReportId;
-            location.GetReport(ref reportType, out reportObject);
 
+            try { location.SetDesiredAccuracy(ref reportType, 1 /* HIGH */); } catch { /* best-effort */ }
+
+            // Wait briefly for cold Wi-Fi scan if status is REPORT_RUNNING (4)
+            for (int attempt = 0; attempt < 10; attempt++)
+            {
+                location.GetReportStatus(ref reportType, out var status);
+                if (status == 4 /* REPORT_RUNNING */)
+                {
+                    Thread.Sleep(1500);
+                    continue;
+                }
+                if (status == 2 /* REPORT_ACCESS_DENIED */)
+                    return (null, "LocationAccessDenied");
+                if (status == 0 /* REPORT_NOT_SUPPORTED */)
+                    return (null, "DisabledInWindowsSettings");
+                break;
+            }
+
+            location.GetReport(ref reportType, out reportObject);
             if (reportObject is not ILatLongReport report)
-                return null;
+                return (null, "NoWifiAdapterOrFix");
 
             report.GetLatitude(out var latitude);
             report.GetLongitude(out var longitude);
             report.GetErrorRadius(out var accuracyMeters);
 
-            if (!double.IsFinite(latitude) ||
-                !double.IsFinite(longitude) ||
-                latitude is < -90 or > 90 ||
-                longitude is < -180 or > 180)
-            {
-                _logger.LogWarning("Windows Location API returned invalid coordinates.");
-                return null;
-            }
+            if (!IsValidCoordinates(latitude, longitude))
+                return (null, "InvalidCoordinates");
 
             report.GetTimestamp(out var timestamp);
             var timestampUtc = DateTime.UtcNow;
@@ -108,36 +237,27 @@ public sealed class LocationCollector : IDisposable
                 if (timestamp.Year >= 1601)
                 {
                     timestampUtc = new DateTime(
-                        timestamp.Year,
-                        timestamp.Month,
-                        timestamp.Day,
-                        timestamp.Hour,
-                        timestamp.Minute,
-                        timestamp.Second,
-                        timestamp.Milliseconds,
-                        DateTimeKind.Utc);
+                        timestamp.Year, timestamp.Month, timestamp.Day,
+                        timestamp.Hour, timestamp.Minute, timestamp.Second,
+                        timestamp.Milliseconds, DateTimeKind.Utc);
                 }
             }
-            catch (ArgumentOutOfRangeException ex)
-            {
-                _logger.LogDebug(ex, "Windows Location API returned an invalid sample timestamp; using the collection time.");
-            }
+            catch (ArgumentOutOfRangeException) { /* fallback to UtcNow */ }
 
-            return new LocationSample(
-                TimestampUtc: timestampUtc,
-                Latitude: latitude,
-                Longitude: longitude,
-                AccuracyMeters: double.IsFinite(accuracyMeters) && accuracyMeters >= 0 ? accuracyMeters : null,
-                Provider: 1
-            );
+            var acc = double.IsFinite(accuracyMeters) && accuracyMeters >= 0 ? accuracyMeters : (double?)null;
+            return (new LocationSample(timestampUtc, latitude, longitude, acc, Provider: 1), null);
         }
-        catch (COMException ex)
+        catch (COMException ex) when (ex.HResult == unchecked((int)0x80070005))
         {
-            _logger.LogDebug(ex, "Windows Location API is unavailable or permission is not granted; trying the configured fallback.");
+            return (null, "Session0Blocked");
         }
-        catch (InvalidCastException ex)
+        catch (COMException)
         {
-            _logger.LogDebug(ex, "Windows Location API did not provide a latitude/longitude report.");
+            return (null, "NoWifiAdapterOrFix");
+        }
+        catch (InvalidCastException)
+        {
+            return (null, "NoWifiAdapterOrFix");
         }
         finally
         {
@@ -146,9 +266,10 @@ public sealed class LocationCollector : IDisposable
             if (location != null && Marshal.IsComObject(location))
                 Marshal.FinalReleaseComObject(location);
         }
-
-        return null;
     }
+
+    private static bool IsValidCoordinates(double lat, double lon) =>
+        double.IsFinite(lat) && double.IsFinite(lon) && lat is >= -90 and <= 90 && lon is >= -180 and <= 180;
 
     private sealed class IpGeolocationResponse
     {
@@ -168,9 +289,7 @@ public sealed class LocationCollector : IDisposable
     [ComImport]
     [Guid("E5B8E079-EE6D-4E33-A438-C87F2E959254")]
     [ClassInterface(ClassInterfaceType.None)]
-    private class NativeLocation
-    {
-    }
+    private class NativeLocation { }
 
     [ComImport]
     [Guid("AB2ECE69-56D9-4F28-B525-DE1B0EE44237")]
@@ -206,13 +325,6 @@ public sealed class LocationCollector : IDisposable
     [StructLayout(LayoutKind.Sequential)]
     private struct NativeSystemTime
     {
-        public ushort Year;
-        public ushort Month;
-        public ushort DayOfWeek;
-        public ushort Day;
-        public ushort Hour;
-        public ushort Minute;
-        public ushort Second;
-        public ushort Milliseconds;
+        public ushort Year, Month, DayOfWeek, Day, Hour, Minute, Second, Milliseconds;
     }
 }

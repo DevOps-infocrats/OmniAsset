@@ -1,14 +1,17 @@
 <Project Sdk="Microsoft.NET.Sdk.Worker">
 
   <PropertyGroup>
-    <TargetFramework>net10.0-windows</TargetFramework>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <SupportedOSPlatformVersion>10.0.19041.0</SupportedOSPlatformVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <UserSecretsId>dotnet-OmniAsset.Agent-2c19ffd1-c269-440f-8e0d-db359a36e648</UserSecretsId>
     <Version>1.1.0</Version>
     <AssemblyVersion>1.1.0.0</AssemblyVersion>
     <FileVersion>1.1.0.0</FileVersion>
+    <Company>OmniAsset</Company>
     <Product>OmniAsset Endpoint Agent</Product>
+    <Description>OmniAsset Enterprise Endpoint Telemetry and Policy Agent</Description>
     <AssemblyName>OmniAsset.Agent</AssemblyName>
   </PropertyGroup>
 

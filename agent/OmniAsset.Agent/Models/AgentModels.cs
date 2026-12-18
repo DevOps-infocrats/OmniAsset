@@ -113,3 +113,133 @@ public record HeartbeatResult(
     bool LocationReportingEnabled = true,
     bool AllowIpGeolocationFallback = true
 );
+
+public enum WallpaperStyleOption
+{
+    Fill = 1,
+    Fit = 2,
+    Stretch = 3,
+    Center = 4,
+    Span = 5
+}
+
+public enum WallpaperApplyStatusCode
+{
+    NotConfigured = 0,
+    Pending = 1,
+    Downloaded = 2,
+    Applied = 3,
+    Failed = 4,
+    Unsupported = 5,
+    ConflictDetected = 6,
+    Reset = 7
+}
+
+public enum ScreenLockApplyStatusCode
+{
+    NotConfigured = 0,
+    Pending = 1,
+    Applied = 2,
+    Failed = 3,
+    ConflictDetected = 4,
+    Reset = 5
+}
+
+public record EffectiveWallpaperPolicyDto(
+    Guid RuleId,
+    Guid? TemplateId,
+    string? VersionHash,
+    WallpaperStyleOption WallpaperStyle,
+    string? DesktopDownloadPath,
+    string? DesktopSha256Hash,
+    bool ApplyLockScreen,
+    string? LockScreenDownloadPath,
+    string? LockScreenSha256Hash,
+    bool ResetDesktop,
+    bool ResetLockScreen
+);
+
+public record EffectiveScreenLockPolicyDto(
+    Guid RuleId,
+    Guid? TemplateId,
+    string? VersionHash,
+    int InactivityTimeoutSecs,
+    int? MonitorTimeoutAcMinutes,
+    int? MonitorTimeoutDcMinutes,
+    bool ResetScreenLockTimeout
+);
+
+public record EffectivePolicyResponseDto(
+    EffectiveWallpaperPolicyDto? Wallpaper,
+    EffectiveScreenLockPolicyDto? ScreenLock
+);
+
+public record ActiveWallpaperState(
+    string? VersionHash,
+    Guid? TemplateId,
+    string? DesktopImagePath,
+    string? DesktopSha256,
+    WallpaperStyleOption WallpaperStyle,
+    bool ResetDesktop,
+    DateTime UpdatedAtUtc
+);
+
+public record BaselineSystemPolicyState(
+    int? OriginalInactivityTimeoutSecs,
+    bool HadInactivityTimeoutValue,
+    DateTime CapturedAtUtc
+);
+
+public record WallpaperStatusReportPayload(
+    Guid? EffectiveWallpaperRuleId,
+    Guid? EffectiveWallpaperTemplateId,
+    string? WallpaperVersionHash,
+    Guid? EffectiveScreenLockRuleId,
+    Guid? EffectiveScreenLockTemplateId,
+    string? ScreenLockVersionHash,
+    WallpaperApplyStatusCode DesktopStatus,
+    WallpaperApplyStatusCode LockScreenStatus,
+    ScreenLockApplyStatusCode ScreenLockStatus,
+    string? DetectedOsEdition,
+    int? AppliedInactivityTimeoutSecs,
+    int? AppliedMonitorTimeoutAcMinutes,
+    int? AppliedMonitorTimeoutDcMinutes,
+    string? DesktopErrorMessage,
+    string? LockScreenErrorMessage,
+    string? ScreenLockErrorMessage,
+    bool PolicyConflictDetected,
+    string? ConflictDetails
+);
+
+public record AgentAutoEnrollPayload(
+    string OrgEnrollmentKey,
+    string Hostname,
+    string OperatingSystem,
+    string OsVersion,
+    string OsBuild,
+    string Architecture,
+    string CpuName,
+    int CpuCores,
+    int LogicalProcessors,
+    long TotalRamBytes,
+    double DiskCapacityGb,
+    double DiskFreeSpaceGb,
+    string PrimaryIpAddress,
+    string MacAddress,
+    string SystemSerialNumber,
+    string? BiosVersion,
+    string AgentVersion,
+    IReadOnlyList<DriveInventory> Drives,
+    IReadOnlyList<MemoryModuleInventory> MemoryModules
+);
+
+public record AgentAutoEnrollResult(
+    Guid DeviceId,
+    Guid TenantId,
+    string DeviceSecret,
+    string Status,
+    int HeartbeatIntervalSeconds,
+    int LocationIntervalMinutes,
+    bool LocationReportingEnabled,
+    bool AllowIpGeolocationFallback = true
+);

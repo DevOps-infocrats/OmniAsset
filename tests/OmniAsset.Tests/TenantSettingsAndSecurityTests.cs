@@ -84,7 +84,7 @@ public class TenantSettingsAndSecurityTests
     {
         var (db, context, hasher) = TestDbContextFactory.CreateInMemory(nameof(Invalid_TenantKey_Or_Password_Rejects_Login));
         var audit = new AuditService(db, context);
-        var jwt = new JwtTokenService(new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build());
+        var jwt = new JwtTokenService(TestDbContextFactory.CreateTestJwtConfiguration());
         var authService = new AuthService(db, hasher, jwt, context, audit);
 
         var tenantId = Guid.NewGuid();

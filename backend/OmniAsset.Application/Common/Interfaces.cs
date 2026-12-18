@@ -46,6 +46,12 @@ public interface IAppDbContext
     DbSet<DeviceLocation> DeviceLocations { get; }
     DbSet<AuditLog> AuditLogs { get; }
 
+    // Wallpaper & Screen Lock Policy entities
+    DbSet<WallpaperTemplate> WallpaperTemplates { get; }
+    DbSet<ScreenLockTemplate> ScreenLockTemplates { get; }
+    DbSet<DeviceConfigurationRule> DeviceConfigurationRules { get; }
+    DbSet<DevicePolicyStatus> DevicePolicyStatuses { get; }
+
     Task<int> SaveChangesAsync(CancellationToken cancellationToken = default);
 }
 
@@ -75,4 +81,35 @@ public interface IAssetWorkflowNotifier
     Task SendReturnReportReceivedAsync(string recipient, string employeeName, string assetTag, string condition, string? remarks);
     Task SendReturnReportedToAdministratorAsync(string recipient, string employeeName, string assetTag, string condition, string? remarks);
     Task SendReturnCompletedAsync(string recipient, string employeeName, string assetTag, string condition, string? remarks);
+}
+
+public record StoredWallpaperImageResult(
+    string FileName,
+    string StoragePath,
+    string ContentType,
+    long FileSizeBytes,
+    string Sha256Hash,
+    int Width,
+    int Height
+);
+
+public interface IWallpaperStorageService
+{
+    Task<StoredWallpaperImageResult> SaveValidatedImageAsync(
+        Guid tenantId,
+        Guid templateId,
+        string kind,
+        string originalFileName,
+        string? claimedContentType,
+        Stream contentStream,
+        CancellationToken cancellationToken = default);
+
+    Task<Stream> OpenReadAsync(string storagePath, CancellationToken cancellationToken = default);
+    Task DeleteIfExistsAsync(string? storagePath, CancellationToken cancellationToken = default);
+}
+
+public interface IOrgKeyProtector
+{
+    string Protect(string plaintext);
+    string Unprotect(string protectedData);
 }

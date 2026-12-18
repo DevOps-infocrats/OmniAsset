@@ -36,6 +36,15 @@ public class TenantSettings : BaseEntity, ITenantScoped
     public bool AllowIpGeolocationFallback { get; set; } = true;
     public bool NotifyOnDeviceOffline { get; set; } = true;
     public string PrimaryContactEmail { get; set; } = string.Empty;
+
+    // Reusable Zero-Token Org Enrollment Key
+    public string? OrgEnrollmentKeyHash { get; set; }
+    public string? OrgEnrollmentKeyProtected { get; set; }
+    public string? OrgEnrollmentKeyPrefix { get; set; }
+    public bool OrgEnrollmentKeyEnabled { get; set; } = true;
+    public DateTime? OrgEnrollmentKeyExpiresAtUtc { get; set; }
+    public bool AutoApproveOrgEnrollments { get; set; } = true;
+    public int? OrgEnrollmentKeyMaxDevices { get; set; }
 }
 
 public class FeatureSettings : BaseEntity, ITenantScoped

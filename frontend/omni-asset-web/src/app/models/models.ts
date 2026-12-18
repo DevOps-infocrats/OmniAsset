@@ -504,3 +504,177 @@ export interface TenantUserDto {
   isActive: boolean;
   joinedAtUtc: string;
 }
+
+// --- Wallpapers & Screen Lock Module ---
+
+export type WallpaperStyleValue = 1 | 2 | 3 | 4 | 5; // 1=Fill, 2=Fit, 3=Stretch, 4=Center, 5=Span
+export type ConfigurationRuleTypeValue = 1 | 2; // 1=Wallpaper, 2=ScreenLock
+export type ConfigurationTargetTypeValue = 1 | 2 | 3; // 1=AllTenantDevices, 2=Department, 3=IndividualDevice
+
+export interface WallpaperTemplateDto {
+  id: string;
+  name: string;
+  description?: string | null;
+  desktopFileName: string;
+  desktopContentType: string;
+  desktopFileSizeBytes: number;
+  desktopSha256Hash: string;
+  desktopWidth: number;
+  desktopHeight: number;
+  wallpaperStyle: WallpaperStyleValue;
+  lockScreenFileName?: string | null;
+  lockScreenContentType?: string | null;
+  lockScreenFileSizeBytes?: number | null;
+  lockScreenSha256Hash?: string | null;
+  lockScreenWidth?: number | null;
+  lockScreenHeight?: number | null;
+  useDesktopImageForLockScreen: boolean;
+  isActive: boolean;
+  isTenantDefault: boolean;
+  activeRuleCount: number;
+  createdAtUtc: string;
+  updatedAtUtc?: string | null;
+}
+
+export interface ScreenLockTemplateDto {
+  id: string;
+  name: string;
+  description?: string | null;
+  inactivityTimeoutSecs: number;
+  monitorTimeoutAcMinutes?: number | null;
+  monitorTimeoutDcMinutes?: number | null;
+  isActive: boolean;
+  isTenantDefault: boolean;
+  activeRuleCount: number;
+  createdAtUtc: string;
+  updatedAtUtc?: string | null;
+}
+
+export interface CreateScreenLockTemplateRequest {
+  name: string;
+  description?: string | null;
+  inactivityTimeoutSecs: number;
+  monitorTimeoutAcMinutes?: number | null;
+  monitorTimeoutDcMinutes?: number | null;
+  applyToAllDevices: boolean;
+  scheduledAtUtc?: string | null;
+}
+
+export interface UpdateScreenLockTemplateRequest {
+  name: string;
+  description?: string | null;
+  inactivityTimeoutSecs: number;
+  monitorTimeoutAcMinutes?: number | null;
+  monitorTimeoutDcMinutes?: number | null;
+  isActive: boolean;
+}
+
+export interface DeviceConfigurationRuleDto {
+  id: string;
+  ruleType: ConfigurationRuleTypeValue;
+  targetType: ConfigurationTargetTypeValue;
+  targetDeviceId?: string | null;
+  targetDeviceHostname?: string | null;
+  targetDepartmentId?: string | null;
+  targetDepartmentName?: string | null;
+  wallpaperTemplateId?: string | null;
+  wallpaperTemplateName?: string | null;
+  screenLockTemplateId?: string | null;
+  screenLockTemplateName?: string | null;
+  isResetRule: boolean;
+  scheduledAtUtc?: string | null;
+  isActive: boolean;
+  createdAtUtc: string;
+  updatedAtUtc?: string | null;
+}
+
+export interface ApplyConfigurationRuleRequest {
+  ruleType: ConfigurationRuleTypeValue;
+  targetType: ConfigurationTargetTypeValue;
+  targetDeviceId?: string | null;
+  targetDepartmentId?: string | null;
+  wallpaperTemplateId?: string | null;
+  screenLockTemplateId?: string | null;
+  scheduledAtUtc?: string | null;
+}
+
+export interface ResetDevicePolicyRequest {
+  resetDesktop: boolean;
+  resetLockScreen: boolean;
+  resetScreenLockTimeout: boolean;
+}
+
+export interface DevicePolicyStatusDto {
+  deviceId: string;
+  hostname: string;
+  operatingSystem: string;
+  departmentName?: string | null;
+  effectiveWallpaperRuleId?: string | null;
+  effectiveWallpaperTemplateId?: string | null;
+  effectiveWallpaperTemplateName?: string | null;
+  effectiveScreenLockRuleId?: string | null;
+  effectiveScreenLockTemplateId?: string | null;
+  effectiveScreenLockTemplateName?: string | null;
+  configuredInactivityTimeoutSecs?: number | null;
+  configuredMonitorTimeoutAcMinutes?: number | null;
+  configuredMonitorTimeoutDcMinutes?: number | null;
+  desktopStatus: number;
+  lockScreenStatus: number;
+  screenLockStatus: number;
+  detectedOsEdition?: string | null;
+  appliedInactivityTimeoutSecs?: number | null;
+  appliedMonitorTimeoutAcMinutes?: number | null;
+  appliedMonitorTimeoutDcMinutes?: number | null;
+  desktopErrorMessage?: string | null;
+  lockScreenErrorMessage?: string | null;
+  screenLockErrorMessage?: string | null;
+  policyConflictDetected: boolean;
+  conflictDetails?: string | null;
+  lastCheckedAtUtc?: string | null;
+  lastAppliedAtUtc?: string | null;
+  attemptCount: number;
+}
+
+export interface PagedDevicePolicyStatusResult {
+  data: DevicePolicyStatusDto[];
+  total: number;
+  page: number;
+  pageSize: number;
+}
+
+export interface DepartmentLookupDto {
+  id: string;
+  name: string;
+  code: string;
+}
+
+export interface WallpaperStatusBroadcastDto {
+  tenantId: string;
+  deviceId: string;
+  hostname: string;
+  desktopStatus: number;
+  lockScreenStatus: number;
+  screenLockStatus: number;
+  detectedOsEdition?: string | null;
+  policyConflictDetected: boolean;
+  conflictDetails?: string | null;
+  lastCheckedAtUtc?: string | null;
+  lastAppliedAtUtc?: string | null;
+}
+
+export interface OrgEnrollmentKeyStatusDto {
+  hasKey: boolean;
+  enabled: boolean;
+  keyPrefix?: string | null;
+  expiresAtUtc?: string | null;
+  autoApprove: boolean;
+  maxDevices?: number | null;
+  enrolledCount: number;
+}
+
+export interface UpdateOrgEnrollmentKeySettingsRequest {
+  enabled: boolean;
+  autoApprove: boolean;
+  expiresAtUtc?: string | null;
+  maxDevices?: number | null;
+}

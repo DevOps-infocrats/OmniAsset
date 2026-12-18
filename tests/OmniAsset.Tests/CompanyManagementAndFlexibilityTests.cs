@@ -94,7 +94,7 @@ public class CompanyManagementAndFlexibilityTests
         var (db, context, hasher) = TestDbContextFactory.CreateInMemory(nameof(Company_Deactivation_Blocks_TenantUser_Authentication_Immediately));
         var audit = new AuditService(db, context);
         var tenantService = new TenantService(db, hasher, audit, context);
-        var jwt = new JwtTokenService(new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build());
+        var jwt = new JwtTokenService(TestDbContextFactory.CreateTestJwtConfiguration());
         var authService = new AuthService(db, hasher, jwt, context, audit);
 
         var created = await tenantService.CreateTenantAsync(new CreateTenantRequest(
@@ -133,7 +133,7 @@ public class CompanyManagementAndFlexibilityTests
         var (db, context, hasher) = TestDbContextFactory.CreateInMemory(nameof(PlatformAdmin_CanAssign_TenantAdministrators_To_Specific_Companies));
         var audit = new AuditService(db, context);
         var tenantService = new TenantService(db, hasher, audit, context);
-        var jwt = new JwtTokenService(new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build());
+        var jwt = new JwtTokenService(TestDbContextFactory.CreateTestJwtConfiguration());
         var authService = new AuthService(db, hasher, jwt, context, audit);
 
         var companyA = await tenantService.CreateTenantAsync(new CreateTenantRequest(

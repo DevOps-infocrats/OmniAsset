@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using OmniAsset.Application.Common;
 using OmniAsset.Domain.Enums;
 using OmniAsset.Infrastructure.Data;
@@ -44,4 +45,14 @@ public static class TestDbContextFactory
 
         return (db, tenantContext, hasher);
     }
+
+    public static IConfiguration CreateTestJwtConfiguration() =>
+        new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Jwt:SecretKey"] = "TestSuiteOnly_JwtSecretKey_Minimum32CharsLong_2026!",
+                ["Jwt:Issuer"] = "OmniAsset",
+                ["Jwt:Audience"] = "OmniAssetClient"
+            })
+            .Build();
 }

@@ -32,3 +32,14 @@ export const tenantManagerGuard: CanActivateFn = () => {
   }
   return router.createUrlTree(['/dashboard']);
 };
+
+export const wallpapersGuard: CanActivateFn = () => {
+  const auth = inject(AuthService);
+  const router = inject(Router);
+  const role = auth.activeTenant()?.role;
+
+  if (auth.isAuthenticated() && !auth.isPlatformAdmin() && (role === 1 || role === 2 || role === 7)) {
+    return true;
+  }
+  return router.createUrlTree(['/dashboard']);
+};

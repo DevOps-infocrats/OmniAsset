@@ -260,3 +260,55 @@ public record AuditLogDto(
     string? IpAddress,
     DateTime TimestampUtc
 );
+
+public record OrgEnrollmentKeyStatusDto(
+    bool HasKey,
+    bool Enabled,
+    string? KeyPrefix,
+    DateTime? ExpiresAtUtc,
+    bool AutoApprove,
+    int? MaxDevices,
+    int EnrolledCount
+);
+
+public record UpdateOrgEnrollmentKeySettingsRequest(
+    bool Enabled,
+    bool AutoApprove,
+    DateTime? ExpiresAtUtc = null,
+    int? MaxDevices = null
+);
+
+public record AgentAutoEnrollRequest(
+    string OrgEnrollmentKey,
+    string Hostname,
+    string OperatingSystem,
+    string OsVersion,
+    string OsBuild,
+    string Architecture,
+    string CpuName,
+    int CpuCores,
+    int LogicalProcessors,
+    long TotalRamBytes,
+    double DiskCapacityGb,
+    double DiskFreeSpaceGb,
+    string PrimaryIpAddress,
+    string MacAddress,
+    string SystemSerialNumber,
+    string? BiosVersion,
+    string AgentVersion,
+    List<DeviceDriveDto>? Drives = null,
+    List<DeviceMemoryModuleDto>? MemoryModules = null,
+    string? AssetTag = null,
+    string? EmployeeCode = null
+);
+
+public record AgentAutoEnrollResponse(
+    Guid DeviceId,
+    Guid TenantId,
+    string DeviceSecret,
+    string Status,
+    int HeartbeatIntervalSeconds,
+    int LocationIntervalMinutes,
+    bool LocationReportingEnabled,
+    bool AllowIpGeolocationFallback = true
+);

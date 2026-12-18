@@ -18,7 +18,7 @@ public class TenantLifecycleAndProvisioningTests
         var (db, context, hasher) = TestDbContextFactory.CreateInMemory(nameof(Dynamic_TenantProvisioning_Initializes_Tenant_And_Admin_Without_Code_Change));
         var audit = new AuditService(db, context);
         var tenantService = new TenantService(db, hasher, audit, context);
-        var jwt = new JwtTokenService(new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build());
+        var jwt = new JwtTokenService(TestDbContextFactory.CreateTestJwtConfiguration());
         var authService = new AuthService(db, hasher, jwt, context, audit);
 
         var request = new CreateTenantRequest(
@@ -92,7 +92,7 @@ public class TenantLifecycleAndProvisioningTests
         var (db, context, hasher) = TestDbContextFactory.CreateInMemory(nameof(Suspended_Tenant_Users_Are_Denied_Authentication));
         var audit = new AuditService(db, context);
         var tenantService = new TenantService(db, hasher, audit, context);
-        var jwt = new JwtTokenService(new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build());
+        var jwt = new JwtTokenService(TestDbContextFactory.CreateTestJwtConfiguration());
         var authService = new AuthService(db, hasher, jwt, context, audit);
 
         var request = new CreateTenantRequest(

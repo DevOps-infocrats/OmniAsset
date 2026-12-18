@@ -1,8 +1,8 @@
 import { Component, OnInit, OnDestroy, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
-import { DeviceService } from '../../services/api.services';
-import { DeviceDto, DeviceDetailDto } from '../../models/models';
+import { DeviceService, WallpaperService } from '../../services/api.services';
+import { DeviceDto, DeviceDetailDto, DevicePolicyStatusDto } from '../../models/models';
 
 @Component({
   selector: 'app-devices',
@@ -138,6 +138,29 @@ import { DeviceDto, DeviceDetailDto } from '../../models/models';
                 <span class="spec-label">Bound Asset Tag</span>
                 <span class="spec-val">{{ dev.assetTag || 'None' }}</span>
               </div>
+              @if (selectedPolicyStatus(); as ps) {
+                <div class="spec-item">
+                  <span class="spec-label">Wallpaper Policy Status</span>
+                  <span class="spec-val">
+                    {{ ps.effectiveWallpaperTemplateName || 'Not Configured' }}
+                    · Desktop: <span class="badge" [ngClass]="getPolicyBadgeClass(ps.desktopStatus)">{{ getWallpaperStatusLabel(ps.desktopStatus) }}</span>
+                    · Lock: <span class="badge" [ngClass]="getPolicyBadgeClass(ps.lockScreenStatus)">{{ getWallpaperStatusLabel(ps.lockScreenStatus) }}</span>
+                    @if (ps.policyConflictDetected) {
+                      <span class="badge badge-warning" [title]="ps.conflictDetails || ''">Conflict</span>
+                    }
+                  </span>
+                </div>
+                <div class="spec-item">
+                  <span class="spec-label">Screen Lock Time Status</span>
+                  <span class="spec-val">
+                    {{ ps.effectiveScreenLockTemplateName || 'Not Configured' }}
+                    @if (ps.configuredInactivityTimeoutSecs !== null && ps.configuredInactivityTimeoutSecs !== undefined) {
+                      ({{ ps.configuredInactivityTimeoutSecs === 0 ? 'Disabled' : (ps.configuredInactivityTimeoutSecs + 's') }})
+                    }
+                    · <span class="badge" [ngClass]="getScreenLockBadgeClass(ps.screenLockStatus)">{{ getScreenLockStatusLabel(ps.screenLockStatus) }}</span>
+                  </span>
+                </div>
+              }
             </div>
 
             <h4 class="mb-2">Storage Drives</h4>
@@ -255,11 +278,12 @@ import { DeviceDto, DeviceDetailDto } from '../../models/models';
 export class DevicesComponent implements OnInit, OnDestroy {
   devices = signal<DeviceDto[]>([]);
   selectedDevice = signal<DeviceDetailDto | null>(null);
+  selectedPolicyStatus = signal<DevicePolicyStatusDto | null>(null);
   searchTerm = '';
   statusFilter: number | null = null;
   private refreshTimer?: ReturnType<typeof setInterval>;
 
-  constructor(private deviceService: DeviceService) {}
+  constructor(private deviceService: DeviceService, private wallpaperService: WallpaperService) {}
 
   ngOnInit(): void {
     this.loadDevices();
@@ -283,7 +307,34 @@ export class DevicesComponent implements OnInit, OnDestroy {
   }
 
   viewDetails(id: string): void {
+    this.selectedPolicyStatus.set(null);
     this.deviceService.getDeviceById(id).subscribe(data => this.selectedDevice.set(data));
+    this.wallpaperService.getDeviceStatuses(undefined, undefined, 1, 1, id).subscribe({
+      next: res => this.selectedPolicyStatus.set(res.data?.[0] ?? null),
+      error: () => {}
+    });
+  }
+
+  getWallpaperStatusLabel(status: number): string {
+    return ({ 0: 'Not Configured', 1: 'Pending', 2: 'Downloaded', 3: 'Applied', 4: 'Failed', 5: 'Unsupported', 6: 'Conflict', 7: 'Reset' } as Record<number, string>)[status] || 'Unknown';
+  }
+
+  getPolicyBadgeClass(status: number): string {
+    if (status === 3 || status === 7) return 'badge-success';
+    if (status === 1 || status === 2 || status === 5 || status === 6) return 'badge-warning';
+    if (status === 4) return 'badge-danger';
+    return 'badge-neutral';
+  }
+
+  getScreenLockStatusLabel(status: number): string {
+    return ({ 0: 'Not Configured', 1: 'Pending', 2: 'Applied', 3: 'Failed', 4: 'Conflict', 5: 'Reset' } as Record<number, string>)[status] || 'Unknown';
+  }
+
+  getScreenLockBadgeClass(status: number): string {
+    if (status === 2 || status === 5) return 'badge-success';
+    if (status === 1 || status === 4) return 'badge-warning';
+    if (status === 3) return 'badge-danger';
+    return 'badge-neutral';
   }
 
   getStatusLabel(status: number): string {

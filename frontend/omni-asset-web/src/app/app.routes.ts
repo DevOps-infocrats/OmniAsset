@@ -1,5 +1,5 @@
 import { Routes } from '@angular/router';
-import { authGuard, platformGuard, tenantManagerGuard } from './guards/auth.guard';
+import { authGuard, platformGuard, tenantManagerGuard, wallpapersGuard } from './guards/auth.guard';
 import { LoginComponent } from './pages/login/login.component';
 import { DashboardComponent } from './pages/dashboard/dashboard.component';
 import { AssetsComponent } from './pages/assets/assets.component';
@@ -15,6 +15,7 @@ import { AuditLogsComponent } from './pages/audit-logs/audit-logs.component';
 import { SettingsComponent } from './pages/settings/settings.component';
 import { PlatformAdminComponent } from './pages/platform-admin/platform-admin.component';
 import { TenantOperationsComponent } from './pages/tenant-operations/tenant-operations.component';
+import { WallpapersComponent } from './pages/wallpapers/wallpapers.component';
 
 export const routes: Routes = [
   { path: 'login', component: LoginComponent },
@@ -26,6 +27,7 @@ export const routes: Routes = [
   { path: 'employees', component: EmployeesComponent, canActivate: [authGuard] },
   { path: 'employees/:id', component: EmployeeDetailComponent, canActivate: [authGuard] },
   { path: 'devices', component: DevicesComponent, canActivate: [authGuard] },
+  { path: 'wallpapers', component: WallpapersComponent, canActivate: [wallpapersGuard] },
   { path: 'enrollment', component: EnrollmentComponent, canActivate: [authGuard] },
   { path: 'location-map', component: LocationMapComponent, canActivate: [authGuard] },
   { path: 'audit-logs', component: AuditLogsComponent, canActivate: [authGuard] },

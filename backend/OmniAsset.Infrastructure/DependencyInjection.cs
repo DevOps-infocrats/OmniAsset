@@ -16,16 +16,37 @@ public static class DependencyInjection
 {
     public static IServiceCollection AddInfrastructureServices(this IServiceCollection services, IConfiguration configuration)
     {
-        var connectionString = configuration.GetConnectionString("DefaultConnection")
-            ?? "Server=(localdb)\\MSSQLLocalDB;Database=OmniAssetDb;Trusted_Connection=True;MultipleActiveResultSets=true;TrustServerCertificate=True;";
+        var connectionString = configuration.GetConnectionString("DefaultConnection");
+        if (string.IsNullOrWhiteSpace(connectionString))
+        {
+            throw new InvalidOperationException("ConnectionStrings:DefaultConnection must be configured.");
+        }
+
+        var provider = configuration["Database:Provider"];
+        var looksLikeSqlServer = connectionString.Contains("MSSQLLocalDB", StringComparison.OrdinalIgnoreCase)
+            || connectionString.Contains("Trusted_Connection=", StringComparison.OrdinalIgnoreCase)
+            || connectionString.Contains("Integrated Security=", StringComparison.OrdinalIgnoreCase);
+        var useSqlServer = looksLikeSqlServer
+            || (string.Equals(provider, "SqlServer", StringComparison.OrdinalIgnoreCase));
 
         services.AddDbContext<AppDbContext>(options =>
         {
-            options.UseSqlServer(connectionString, sqlOptions =>
+            if (useSqlServer)
             {
-                sqlOptions.MigrationsAssembly(typeof(AppDbContext).Assembly.FullName);
-                sqlOptions.EnableRetryOnFailure(maxRetryCount: 3, maxRetryDelay: TimeSpan.FromSeconds(5), errorNumbersToAdd: null);
-            });
+                options.UseSqlServer(connectionString, sqlOptions =>
+                {
+                    sqlOptions.MigrationsAssembly(typeof(AppDbContext).Assembly.FullName);
+                    sqlOptions.EnableRetryOnFailure(maxRetryCount: 3, maxRetryDelay: TimeSpan.FromSeconds(5), errorNumbersToAdd: null);
+                });
+            }
+            else
+            {
+                options.UseNpgsql(connectionString, npgsqlOptions =>
+                {
+                    npgsqlOptions.MigrationsAssembly(typeof(AppDbContext).Assembly.FullName);
+                    npgsqlOptions.EnableRetryOnFailure(maxRetryCount: 3, maxRetryDelay: TimeSpan.FromSeconds(5), errorCodesToAdd: null);
+                });
+            }
         });
 
         services.AddScoped<IAppDbContext>(provider => provider.GetRequiredService<AppDbContext>());
@@ -36,6 +57,7 @@ public static class DependencyInjection
         services.AddSingleton<IJwtTokenService, JwtTokenService>();
         services.AddScoped<IAuditService, AuditService>();
         services.AddScoped<IAssetWorkflowNotifier, SmtpAssetWorkflowNotifier>();
+        services.AddSingleton<IWallpaperStorageService, LocalWallpaperStorageService>();
 
         // Application Services
         services.AddScoped<ITenantService, TenantService>();
@@ -43,6 +65,10 @@ public static class DependencyInjection
         services.AddScoped<IEmployeeService, EmployeeService>();
         services.AddScoped<IChangeApprovalService, ChangeApprovalService>();
         services.AddScoped<IAssetService, AssetService>();
+        services.AddScoped<IWallpaperModuleService, WallpaperModuleService>();
+        services.AddScoped<IOrgEnrollmentService, OrgEnrollmentService>();
+        services.AddSingleton<IOrgKeyProtector, DataProtectionOrgKeyProtector>();
+        services.AddDataProtection();
         services.AddScoped<DeviceAndMonitoringServices>();
         services.AddScoped<IDeviceService>(p => p.GetRequiredService<DeviceAndMonitoringServices>());
         services.AddScoped<IEnrollmentService>(p => p.GetRequiredService<DeviceAndMonitoringServices>());
@@ -52,7 +78,11 @@ public static class DependencyInjection
         services.AddScoped<IDashboardService>(p => p.GetRequiredService<DashboardAndLocationServices>());
 
         // JWT Authentication Configuration
-        var secret = configuration["Jwt:SecretKey"] ?? "OmniAssetSuperSecureDefaultSecretKey2026_Minimum32CharsLongRequiredForHmacSha256!";
+        var secret = configuration["Jwt:SecretKey"];
+        if (string.IsNullOrWhiteSpace(secret) || secret.Length < 32)
+        {
+            throw new InvalidOperationException("Jwt:SecretKey must be configured and at least 32 characters long.");
+        }
         var key = Encoding.UTF8.GetBytes(secret);
 
         services.AddAuthentication(options =>

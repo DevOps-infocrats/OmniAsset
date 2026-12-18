@@ -1,4 +1,7 @@
-﻿using Microsoft.AspNetCore.Authentication.JwtBearer;
+using System.Threading.RateLimiting;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.HttpOverrides;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.OpenApi;
 using OmniAsset.Api.Hubs;
@@ -42,21 +45,67 @@ builder.Services.AddSwaggerGen(c =>
 });
 
 // Configure CORS for Angular Frontend
+var configuredOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>();
+var allowedOrigins = configuredOrigins is { Length: > 0 }
+    ? configuredOrigins
+    : new[] { "http://localhost:4200", "https://localhost:4200" };
+
 builder.Services.AddCors(options =>
 {
     options.AddPolicy("CorsPolicy", policy =>
     {
-        policy.WithOrigins("http://localhost:4200", "https://localhost:4200")
+        policy.WithOrigins(allowedOrigins)
               .AllowAnyHeader()
               .AllowAnyMethod()
+              .WithExposedHeaders("Content-Disposition")
               .AllowCredentials();
     });
+});
+
+// Rate limiting for auth, enrollment, and agent polling endpoints
+builder.Services.AddRateLimiter(options =>
+{
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    options.AddPolicy("auth", httpContext =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            _ => new FixedWindowRateLimiterOptions { PermitLimit = 15, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
+    options.AddPolicy("agent-enroll", httpContext =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            _ => new FixedWindowRateLimiterOptions { PermitLimit = 10, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
+    options.AddPolicy("agent-poll", httpContext =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            _ => new FixedWindowRateLimiterOptions { PermitLimit = 120, Window = TimeSpan.FromMinutes(1), QueueLimit = 2 }));
 });
 
 // Add Infrastructure Services (EF Core, Identity, JWT, Tenants)
 builder.Services.AddInfrastructureServices(builder.Configuration);
 
+builder.Services.Configure<ForwardedHeadersOptions>(options =>
+{
+    options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto | ForwardedHeaders.XForwardedHost;
+    options.KnownIPNetworks.Clear();
+    options.KnownProxies.Clear();
+});
+
 var app = builder.Build();
+
+if (!app.Environment.IsDevelopment())
+{
+    var startupLogger = app.Services.GetRequiredService<ILogger<Program>>();
+    var publicUrl = app.Configuration["AgentPackaging:PublicServerUrl"]?.Trim();
+    if (string.IsNullOrWhiteSpace(publicUrl)
+        || publicUrl.Contains("localhost", StringComparison.OrdinalIgnoreCase)
+        || publicUrl.Contains("127.0.0.1", StringComparison.OrdinalIgnoreCase)
+        || publicUrl.Contains("::1", StringComparison.OrdinalIgnoreCase))
+    {
+        startupLogger.LogWarning(
+            "AgentPackaging:PublicServerUrl is missing or points to loopback ({PublicUrl}). Set AgentPackaging:PublicServerUrl to your HTTPS domain for production agent ZIP downloads.",
+            publicUrl ?? "<unset>");
+    }
+}
 
 // Migrate and Seed Database
 using (var scope = app.Services.CreateScope())
@@ -65,7 +114,11 @@ using (var scope = app.Services.CreateScope())
     var hasher = scope.ServiceProvider.GetRequiredService<IPasswordHasher>();
     try
     {
-        if (db.Database.IsRelational())
+        if (db.Database.IsNpgsql())
+        {
+            await db.Database.EnsureCreatedAsync();
+        }
+        else if (db.Database.IsRelational())
         {
             await db.Database.MigrateAsync();
         }
@@ -83,6 +136,7 @@ using (var scope = app.Services.CreateScope())
 }
 
 // Global Exception Handling Middleware
+app.UseForwardedHeaders();
 app.UseMiddleware<ExceptionHandlingMiddleware>();
 
 // Configure HTTP Pipeline
@@ -97,11 +151,13 @@ if (app.Environment.IsDevelopment())
 }
 
 app.UseCors("CorsPolicy");
+app.UseRateLimiter();
 
 app.UseAuthentication();
 app.UseMiddleware<TenantResolutionMiddleware>();
 app.UseAuthorization();
 
+app.MapGet("/health", () => Results.Ok(new { status = "healthy", timestamp = DateTime.UtcNow })).AllowAnonymous();
 app.MapControllers();
 app.MapHub<DeviceHub>("/hubs/devices");
 

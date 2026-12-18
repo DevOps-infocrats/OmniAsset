@@ -3,10 +3,11 @@ import { HttpClient } from '@angular/common/http';
 import { Router } from '@angular/router';
 import { Observable, tap } from 'rxjs';
 import { LoginResponse, PlatformLoginResponse, TenantSummaryDto, UserDto } from '../models/models';
+import { environment } from '../../environments/environment';
 
 @Injectable({ providedIn: 'root' })
 export class AuthService {
-  private readonly baseUrl = 'http://localhost:5117/api/v1/auth';
+  private readonly baseUrl = `${environment.apiBaseUrl}/auth`;
 
   currentUser = signal<UserDto | null>(null);
   activeTenant = signal<TenantSummaryDto | null>(null);

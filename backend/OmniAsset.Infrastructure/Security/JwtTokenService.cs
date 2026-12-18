@@ -18,7 +18,11 @@ public class JwtTokenService : IJwtTokenService
     public JwtTokenService(IConfiguration config)
     {
         _config = config;
-        var secret = _config["Jwt:SecretKey"] ?? "OmniAssetSuperSecureDefaultSecretKey2026_Minimum32CharsLongRequiredForHmacSha256!";
+        var secret = _config["Jwt:SecretKey"];
+        if (string.IsNullOrWhiteSpace(secret) || secret.Length < 32)
+        {
+            throw new InvalidOperationException("Jwt:SecretKey must be configured and at least 32 characters long.");
+        }
         _key = Encoding.UTF8.GetBytes(secret);
     }
 

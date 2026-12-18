@@ -1,4 +1,5 @@
 using System.Net.Http.Json;
+using Microsoft.Extensions.Configuration;
 using OmniAsset.Agent.Models;
 using OmniAsset.Agent.Services;
 
@@ -10,18 +11,24 @@ public class Worker : BackgroundService
     private readonly CredentialVault _vault;
     private readonly InventoryCollector _inventoryCollector;
     private readonly LocationCollector _locationCollector;
+    private readonly WallpaperPolicyService _wallpaperPolicyService;
+    private readonly IConfiguration _configuration;
     private readonly HttpClient _httpClient;
 
     public Worker(
         ILogger<Worker> logger,
         CredentialVault vault,
         InventoryCollector inventoryCollector,
-        LocationCollector locationCollector)
+        LocationCollector locationCollector,
+        WallpaperPolicyService wallpaperPolicyService,
+        IConfiguration configuration)
     {
         _logger = logger;
         _vault = vault;
         _inventoryCollector = inventoryCollector;
         _locationCollector = locationCollector;
+        _wallpaperPolicyService = wallpaperPolicyService;
+        _configuration = configuration;
         _httpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
     }
 
@@ -29,12 +36,18 @@ public class Worker : BackgroundService
     {
         _logger.LogInformation("OmniAsset Agent started. System architecture: {Arch}", Environment.Is64BitOperatingSystem ? "x64" : "x86");
 
+        var wallpaperTask = RunWallpaperPolicyLoopAsync(stoppingToken);
+
         while (!stoppingToken.IsCancellationRequested)
         {
             var creds = _vault.LoadCredentials();
             if (creds == null)
             {
-                _logger.LogWarning("Agent is NOT enrolled. Run 'OmniAsset.Agent.exe enroll --server <URL> --token <TOKEN>' to bind this endpoint to a tenant.");
+                creds = await TryAutoEnrollFromConfigAsync(stoppingToken);
+            }
+            if (creds == null)
+            {
+                _logger.LogWarning("Agent is NOT enrolled. Run 'OmniAsset.Agent.exe enroll --server <URL> --token <TOKEN>' or configure appsettings.json OrgEnrollmentKey.");
                 await Task.Delay(TimeSpan.FromSeconds(30), stoppingToken);
                 continue;
             }
@@ -54,7 +67,94 @@ public class Worker : BackgroundService
             }
         }
 
+        await wallpaperTask;
         _logger.LogInformation("OmniAsset Agent service stopped gracefully.");
+    }
+
+    private async Task<AgentCredentials?> TryAutoEnrollFromConfigAsync(CancellationToken ct)
+    {
+        var autoEnroll = _configuration.GetValue("AutoEnroll", false);
+        var serverUrl = _configuration["ServerUrl"]?.Trim().TrimEnd('/');
+        var orgKey = _configuration["OrgEnrollmentKey"]?.Trim();
+        var allowInsecure = _configuration.GetValue("AllowInsecureHttpInDev", false);
+
+        if (!autoEnroll || string.IsNullOrWhiteSpace(serverUrl) || string.IsNullOrWhiteSpace(orgKey))
+            return null;
+
+        if (!Uri.TryCreate(serverUrl, UriKind.Absolute, out var uri) ||
+            (!uri.Scheme.Equals(Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) &&
+             !(allowInsecure && uri.Scheme.Equals(Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase))))
+        {
+            _logger.LogWarning("Auto-enroll skipped: HTTPS is required for ServerUrl '{Url}'.", serverUrl);
+            return null;
+        }
+
+        try
+        {
+            var inv = _inventoryCollector.CollectInventory();
+            var payload = new AgentAutoEnrollPayload(
+                orgKey, inv.Hostname, inv.OperatingSystem, inv.OsVersion, inv.OsBuild, inv.Architecture,
+                inv.CpuName, inv.CpuCores, inv.LogicalProcessors, inv.TotalRamBytes, inv.DiskCapacityGb,
+                inv.DiskFreeSpaceGb, inv.PrimaryIpAddress, inv.MacAddress, inv.SystemSerialNumber,
+                inv.BiosVersion, inv.AgentVersion, inv.Drives, inv.MemoryModules);
+
+            using var resp = await _httpClient.PostAsJsonAsync($"{serverUrl}/api/v1/agent/auto-enroll", payload, ct);
+            if (!resp.IsSuccessStatusCode)
+            {
+                _logger.LogWarning("Auto-enroll returned HTTP {Code}.", resp.StatusCode);
+                return null;
+            }
+
+            var result = await resp.Content.ReadFromJsonAsync<AgentAutoEnrollResult>(cancellationToken: ct);
+            if (result == null) return null;
+
+            var creds = new AgentCredentials
+            {
+                ServerUrl = serverUrl,
+                DeviceId = result.DeviceId,
+                TenantId = result.TenantId,
+                DeviceSecret = result.DeviceSecret,
+                HeartbeatIntervalSeconds = result.HeartbeatIntervalSeconds,
+                LocationIntervalMinutes = result.LocationIntervalMinutes,
+                LocationReportingEnabled = result.LocationReportingEnabled,
+                AllowIpGeolocationFallback = result.AllowIpGeolocationFallback,
+                EnrolledAtUtc = DateTime.UtcNow
+            };
+            _vault.SaveCredentials(creds);
+            _logger.LogInformation("Auto-enrolled endpoint into tenant {TenantId} (DeviceId={DeviceId}, Status={Status}).", creds.TenantId, creds.DeviceId, result.Status);
+            return creds;
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            _logger.LogWarning("Auto-enroll attempt failed: {Message}", ex.Message);
+            return null;
+        }
+    }
+
+    private async Task RunWallpaperPolicyLoopAsync(CancellationToken stoppingToken)
+    {
+        var intervalSeconds = Math.Max(30, _configuration.GetValue("WallpaperPollIntervalSeconds", 120));
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(intervalSeconds));
+
+        do
+        {
+            var creds = _vault.LoadCredentials();
+            if (creds != null)
+            {
+                try
+                {
+                    await _wallpaperPolicyService.SyncOnceAsync(creds, stoppingToken);
+                }
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                {
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Wallpaper policy sync failed: {Message}", ex.Message);
+                }
+            }
+        } while (await timer.WaitForNextTickAsync(stoppingToken));
     }
 
     private async Task RunHeartbeatCycleAsync(AgentCredentials creds, CancellationToken stoppingToken)

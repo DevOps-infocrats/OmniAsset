@@ -348,7 +348,8 @@ public class DeviceAndMonitoringServices : IDeviceService, IEnrollmentService, I
 
         var cli = $"OmniAsset.Agent.exe enroll --server https://itam.example.com --token {token}";
 
-        await _auditService.LogTenantActivityAsync("CreateEnrollmentInvitation", nameof(DeviceEnrollment), invitation.Id.ToString(), null, new { token, assetTag });
+        var maskedToken = token.Length > 6 ? $"{token[..6]}***" : "***";
+        await _auditService.LogTenantActivityAsync("CreateEnrollmentInvitation", nameof(DeviceEnrollment), invitation.Id.ToString(), null, new { tokenPrefix = maskedToken, assetTag });
 
         return new EnrollmentInvitationDto(invitation.Id, token, request.AssetId, assetTag, invitation.ExpiresAtUtc, invitation.Status, cli);
     }

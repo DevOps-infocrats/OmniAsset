@@ -1,7 +1,8 @@
 import { Injectable } from '@angular/core';
-import { HttpClient } from '@angular/common/http';
+import { HttpClient, HttpResponse } from '@angular/common/http';
 import { Observable, Subject } from 'rxjs';
 import * as signalR from '@microsoft/signalr';
+import { environment } from '../../environments/environment';
 import {
   AssetDto,
   CreateAssetDto,
@@ -31,10 +32,22 @@ import {
   PagedResult,
   AssignTenantAdminRequest,
   TenantUserDto,
-  AddTenantTeamMemberRequest
+  AddTenantTeamMemberRequest,
+  WallpaperTemplateDto,
+  ScreenLockTemplateDto,
+  CreateScreenLockTemplateRequest,
+  UpdateScreenLockTemplateRequest,
+  DeviceConfigurationRuleDto,
+  ApplyConfigurationRuleRequest,
+  ResetDevicePolicyRequest,
+  PagedDevicePolicyStatusResult,
+  DepartmentLookupDto,
+  WallpaperStatusBroadcastDto,
+  OrgEnrollmentKeyStatusDto,
+  UpdateOrgEnrollmentKeySettingsRequest
 } from '../models/models';
 
-const API_BASE = 'http://localhost:5117/api/v1';
+const API_BASE = environment.apiBaseUrl;
 
 export interface AssetImportPreviewRow {
   rowNumber: number;
@@ -332,6 +345,26 @@ export class DeviceService {
   createInvitation(req: CreateEnrollmentInvitationRequest): Observable<EnrollmentInvitationDto> {
     return this.http.post<EnrollmentInvitationDto>(`${API_BASE}/device-enrollment/invitation`, req);
   }
+
+  downloadAgentPackageZip(): Observable<HttpResponse<Blob>> {
+    return this.http.get(`${API_BASE}/device-enrollment/agent-package/zip`, { responseType: 'blob', observe: 'response' });
+  }
+
+  downloadAgentExecutable(): Observable<HttpResponse<Blob>> {
+    return this.http.get(`${API_BASE}/device-enrollment/agent-package/exe`, { responseType: 'blob', observe: 'response' });
+  }
+
+  getOrgKeyStatus(): Observable<OrgEnrollmentKeyStatusDto> {
+    return this.http.get<OrgEnrollmentKeyStatusDto>(`${API_BASE}/device-enrollment/org-key/status`);
+  }
+
+  rotateOrgKey(): Observable<OrgEnrollmentKeyStatusDto> {
+    return this.http.post<OrgEnrollmentKeyStatusDto>(`${API_BASE}/device-enrollment/org-key/rotate`, {});
+  }
+
+  updateOrgKeySettings(req: UpdateOrgEnrollmentKeySettingsRequest): Observable<OrgEnrollmentKeyStatusDto> {
+    return this.http.post<OrgEnrollmentKeyStatusDto>(`${API_BASE}/device-enrollment/org-key/settings`, req);
+  }
 }
 
 @Injectable({ providedIn: 'root' })
@@ -369,6 +402,7 @@ export class SignalRService {
   private hubConnection?: signalR.HubConnection;
   deviceUpdates$ = new Subject<any>();
   assetUpdates$ = new Subject<void>();
+  wallpaperStatusUpdates$ = new Subject<WallpaperStatusBroadcastDto>();
 
   startConnection(token: string): void {
     if (this.hubConnection && this.hubConnection.state !== signalR.HubConnectionState.Disconnected) {
@@ -376,7 +410,7 @@ export class SignalRService {
     }
 
     this.hubConnection = new signalR.HubConnectionBuilder()
-      .withUrl('http://localhost:5117/hubs/devices', {
+      .withUrl(environment.hubUrl, {
         accessTokenFactory: () => token
       })
       .withAutomaticReconnect()
@@ -385,6 +419,9 @@ export class SignalRService {
     this.hubConnection.on('DeviceEnrolled', data => this.deviceUpdates$.next({ event: 'enrolled', data }));
     this.hubConnection.on('DeviceHeartbeatReceived', data => this.deviceUpdates$.next({ event: 'heartbeat', data }));
     this.hubConnection.on('DeviceStatusChanged', data => this.deviceUpdates$.next({ event: 'status', data }));
+    this.hubConnection.on('WallpaperDeviceStatusUpdated', (data: WallpaperStatusBroadcastDto) =>
+      this.wallpaperStatusUpdates$.next(data)
+    );
     this.hubConnection.on('AssetAssignmentConfirmed', () => {
       this.assetUpdates$.next();
       this.deviceUpdates$.next({ event: 'asset-assignment' });
@@ -395,5 +432,77 @@ export class SignalRService {
 
   stopConnection(): void {
     this.hubConnection?.stop();
+  }
+}
+
+@Injectable({ providedIn: 'root' })
+export class WallpaperService {
+  constructor(private http: HttpClient) {}
+
+  getWallpaperTemplates(): Observable<WallpaperTemplateDto[]> {
+    return this.http.get<WallpaperTemplateDto[]>(`${API_BASE}/wallpapers/templates`);
+  }
+
+  createWallpaperTemplate(formData: FormData): Observable<WallpaperTemplateDto> {
+    return this.http.post<WallpaperTemplateDto>(`${API_BASE}/wallpapers/templates`, formData);
+  }
+
+  updateWallpaperTemplate(id: string, formData: FormData): Observable<WallpaperTemplateDto> {
+    return this.http.put<WallpaperTemplateDto>(`${API_BASE}/wallpapers/templates/${id}`, formData);
+  }
+
+  deleteWallpaperTemplate(id: string): Observable<void> {
+    return this.http.delete<void>(`${API_BASE}/wallpapers/templates/${id}`);
+  }
+
+  getTemplatePreviewBlob(id: string, kind: 'desktop' | 'lockscreen'): Observable<Blob> {
+    return this.http.get(`${API_BASE}/wallpapers/templates/${id}/preview/${kind}`, { responseType: 'blob' });
+  }
+
+  getScreenLockTemplates(): Observable<ScreenLockTemplateDto[]> {
+    return this.http.get<ScreenLockTemplateDto[]>(`${API_BASE}/wallpapers/screen-lock-templates`);
+  }
+
+  createScreenLockTemplate(req: CreateScreenLockTemplateRequest): Observable<ScreenLockTemplateDto> {
+    return this.http.post<ScreenLockTemplateDto>(`${API_BASE}/wallpapers/screen-lock-templates`, req);
+  }
+
+  updateScreenLockTemplate(id: string, req: UpdateScreenLockTemplateRequest): Observable<ScreenLockTemplateDto> {
+    return this.http.put<ScreenLockTemplateDto>(`${API_BASE}/wallpapers/screen-lock-templates/${id}`, req);
+  }
+
+  deleteScreenLockTemplate(id: string): Observable<void> {
+    return this.http.delete<void>(`${API_BASE}/wallpapers/screen-lock-templates/${id}`);
+  }
+
+  getRules(ruleType?: number, targetType?: number): Observable<DeviceConfigurationRuleDto[]> {
+    const params: any = {};
+    if (ruleType !== undefined) params.ruleType = ruleType;
+    if (targetType !== undefined) params.targetType = targetType;
+    return this.http.get<DeviceConfigurationRuleDto[]>(`${API_BASE}/wallpapers/rules`, { params });
+  }
+
+  applyRule(req: ApplyConfigurationRuleRequest): Observable<DeviceConfigurationRuleDto> {
+    return this.http.post<DeviceConfigurationRuleDto>(`${API_BASE}/wallpapers/rules/apply`, req);
+  }
+
+  removeRule(id: string): Observable<void> {
+    return this.http.delete<void>(`${API_BASE}/wallpapers/rules/${id}`);
+  }
+
+  resetDevice(deviceId: string, req: ResetDevicePolicyRequest): Observable<void> {
+    return this.http.post<void>(`${API_BASE}/wallpapers/devices/${deviceId}/reset`, req);
+  }
+
+  getDeviceStatuses(search?: string, departmentId?: string, page = 1, pageSize = 50, deviceId?: string): Observable<PagedDevicePolicyStatusResult> {
+    const params: any = { page, pageSize };
+    if (search) params.search = search;
+    if (departmentId) params.departmentId = departmentId;
+    if (deviceId) params.deviceId = deviceId;
+    return this.http.get<PagedDevicePolicyStatusResult>(`${API_BASE}/wallpapers/devices/status`, { params });
+  }
+
+  getDepartments(): Observable<DepartmentLookupDto[]> {
+    return this.http.get<DepartmentLookupDto[]>(`${API_BASE}/wallpapers/departments`);
   }
 }

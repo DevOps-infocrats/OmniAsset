@@ -1,7 +1,8 @@
-﻿# .NET build artifacts
+# .NET build artifacts
 **/bin/
 **/obj/
 **/publish/
+agent/publish/
 .vs/
 
 # Angular / Node
@@ -35,6 +36,7 @@
 
 # Local source snapshots
 backup-before-bulk-import/
+backend/OmniAsset.Api/storage/
 
 # Logs and crash dumps
 *.log

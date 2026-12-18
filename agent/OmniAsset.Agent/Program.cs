@@ -38,12 +38,19 @@ if (args.Length > 0)
         return await HandleEnrollCommandAsync(args);
     }
 
-    if (firstArg.Equals("install", StringComparison.OrdinalIgnoreCase))
+    if (firstArg.Equals("auto-enroll", StringComparison.OrdinalIgnoreCase))
+    {
+        return await HandleAutoEnrollCommandAsync(args.Any(a => a.Equals("--force", StringComparison.OrdinalIgnoreCase)));
+    }
+
+    if (firstArg.Equals("install", StringComparison.OrdinalIgnoreCase) ||
+        firstArg.Equals("--install", StringComparison.OrdinalIgnoreCase))
     {
         return HandleWindowsServiceCommand(install: true);
     }
 
-    if (firstArg.Equals("uninstall", StringComparison.OrdinalIgnoreCase))
+    if (firstArg.Equals("uninstall", StringComparison.OrdinalIgnoreCase) ||
+        firstArg.Equals("--uninstall", StringComparison.OrdinalIgnoreCase))
     {
         return HandleWindowsServiceCommand(install: false);
     }
@@ -68,11 +75,117 @@ builder.Services.AddSingleton<InventoryCollector>();
 builder.Services.AddSingleton(serviceProvider => new LocationCollector(
     new HttpClient { Timeout = TimeSpan.FromSeconds(15) },
     serviceProvider.GetRequiredService<ILogger<LocationCollector>>()));
+builder.Services.AddSingleton<WallpaperPolicyService>();
 builder.Services.AddHostedService<Worker>();
 
 var host = builder.Build();
 host.Run();
 return 0;
+
+static async Task<int> HandleAutoEnrollCommandAsync(bool force = false)
+{
+    Console.WriteLine("=== OmniAsset Zero-Token Auto-Enrollment ===");
+    var vault = new CredentialVault();
+    if (!force && vault.LoadCredentials() != null)
+    {
+        Console.WriteLine("Endpoint is already enrolled in DPAPI vault; preserving existing device credentials.");
+        return 0;
+    }
+
+    var config = new ConfigurationBuilder()
+        .SetBasePath(AppContext.BaseDirectory)
+        .AddJsonFile("appsettings.json", optional: true, reloadOnChange: false)
+        .Build();
+
+    var serverUrl = config["ServerUrl"]?.Trim().TrimEnd('/');
+    var orgKey = config["OrgEnrollmentKey"]?.Trim();
+    var allowInsecureHttp = config.GetValue("AllowInsecureHttpInDev", false);
+
+    if (string.IsNullOrWhiteSpace(serverUrl) || string.IsNullOrWhiteSpace(orgKey))
+    {
+        Console.Error.WriteLine("Error: appsettings.json is missing 'ServerUrl' or 'OrgEnrollmentKey'.");
+        return 1;
+    }
+
+    if (!Uri.TryCreate(serverUrl, UriKind.Absolute, out var uri) ||
+        (!uri.Scheme.Equals(Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) &&
+         !(allowInsecureHttp && uri.Scheme.Equals(Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase))))
+    {
+        Console.Error.WriteLine($"Error: HTTPS is required for ServerUrl '{serverUrl}' (set AllowInsecureHttpInDev: true for local HTTP dev).");
+        return 1;
+    }
+
+    try
+    {
+        var collector = new InventoryCollector();
+        var inv = collector.CollectInventory();
+
+        var payload = new AgentAutoEnrollPayload(
+            OrgEnrollmentKey: orgKey,
+            Hostname: inv.Hostname,
+            OperatingSystem: inv.OperatingSystem,
+            OsVersion: inv.OsVersion,
+            OsBuild: inv.OsBuild,
+            Architecture: inv.Architecture,
+            CpuName: inv.CpuName,
+            CpuCores: inv.CpuCores,
+            LogicalProcessors: inv.LogicalProcessors,
+            TotalRamBytes: inv.TotalRamBytes,
+            DiskCapacityGb: inv.DiskCapacityGb,
+            DiskFreeSpaceGb: inv.DiskFreeSpaceGb,
+            PrimaryIpAddress: inv.PrimaryIpAddress,
+            MacAddress: inv.MacAddress,
+            SystemSerialNumber: inv.SystemSerialNumber,
+            BiosVersion: inv.BiosVersion,
+            AgentVersion: inv.AgentVersion,
+            Drives: inv.Drives,
+            MemoryModules: inv.MemoryModules
+        );
+
+        using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
+        var response = await client.PostAsJsonAsync($"{serverUrl}/api/v1/agent/auto-enroll", payload);
+        if (!response.IsSuccessStatusCode)
+        {
+            var err = await response.Content.ReadAsStringAsync();
+            Console.Error.WriteLine($"Auto-enrollment failed (HTTP {response.StatusCode}): {err}");
+            return 2;
+        }
+
+        var result = await response.Content.ReadFromJsonAsync<AgentAutoEnrollResult>();
+        if (result == null)
+        {
+            Console.Error.WriteLine("Failed to parse auto-enrollment response.");
+            return 3;
+        }
+
+        vault.SaveCredentials(new AgentCredentials
+        {
+            ServerUrl = serverUrl,
+            DeviceId = result.DeviceId,
+            TenantId = result.TenantId,
+            DeviceSecret = result.DeviceSecret,
+            HeartbeatIntervalSeconds = result.HeartbeatIntervalSeconds,
+            LocationIntervalMinutes = result.LocationIntervalMinutes,
+            LocationReportingEnabled = result.LocationReportingEnabled,
+            AllowIpGeolocationFallback = result.AllowIpGeolocationFallback,
+            EnrolledAtUtc = DateTime.UtcNow
+        });
+
+        Console.WriteLine($"SUCCESS: Endpoint auto-enrolled (DeviceId={result.DeviceId}, Status={result.Status}).");
+        return 0;
+    }
+    catch (HttpRequestException ex)
+    {
+        Console.Error.WriteLine($"Auto-enrollment connection failed ({serverUrl}): {ex.Message}");
+        Console.Error.WriteLine("Verify that the OmniAsset API is running, reachable from this PC, and Windows Firewall allows the port.");
+        return 99;
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Auto-enrollment error ({serverUrl}): {ex.Message}");
+        return 99;
+    }
+}
 
 static void PrintUsage()
 {
@@ -267,6 +380,11 @@ static int HandleWindowsServiceCommand(bool install)
             return createResult.ExitCode;
         }
 
+        _ = RunServiceControl("description", serviceName, "Enterprise IT asset inventory, telemetry, and device policy enforcement service.");
+        _ = RunServiceControl("failure", serviceName, "reset=", "86400", "actions=", "restart/60000/restart/60000/restart/60000");
+        // Standard Users: query status/config only (no stop/modify/delete); SYSTEM & Administrators: full control
+        _ = RunServiceControl("sdset", serviceName, "D:(A;;CCLCSWRPLORC;;;AU)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;SY)");
+
         var startResult = RunServiceControl("start", serviceName);
         if (startResult.ExitCode != 0)
         {
@@ -274,10 +392,22 @@ static int HandleWindowsServiceCommand(bool install)
             return startResult.ExitCode;
         }
 
+        // Register WallpaperHelper logon task when OmniAsset.WallpaperHelper.exe is present beside the agent
+        var helperExe = Path.Combine(Path.GetDirectoryName(executablePath)!, "OmniAsset.WallpaperHelper.exe");
+        if (File.Exists(helperExe))
+        {
+            RegisterWallpaperHelperScheduledTask(helperExe);
+        }
+        else
+        {
+            Console.WriteLine("Note: OmniAsset.WallpaperHelper.exe not found beside agent; Desktop Wallpaper policy requires the .zip package.");
+        }
+
         Console.WriteLine("OmniAsset Agent service installed and started.");
         return 0;
     }
 
+    UnregisterWallpaperHelperScheduledTask();
     _ = RunServiceControl("stop", serviceName);
     var deleteResult = RunServiceControl("delete", serviceName);
     if (deleteResult.ExitCode != 0)
@@ -312,6 +442,35 @@ static (int ExitCode, string Output) RunServiceControl(params string[] arguments
     var error = process.StandardError.ReadToEnd();
     process.WaitForExit();
     return (process.ExitCode, string.Join(Environment.NewLine, output, error).Trim());
+}
+
+static void RegisterWallpaperHelperScheduledTask(string helperExePath)
+{
+    var psScript =
+        $"$a = New-ScheduledTaskAction -Execute '{helperExePath.Replace("'", "''")}' -Argument '--apply-current-user'; " +
+        "$t = New-ScheduledTaskTrigger -AtLogOn; " +
+        "$p = New-ScheduledTaskPrincipal -GroupId 'BUILTIN\\Users' -RunLevel Limited; " +
+        "$s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances Parallel -Hidden; " +
+        "Register-ScheduledTask -TaskName 'OmniAsset Wallpaper Helper' -Action $a -Trigger $t -Principal $p -Settings $s -Force | Out-Null";
+
+    _ = Process.Start(new ProcessStartInfo
+    {
+        FileName = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe"),
+        ArgumentList = { "-NoProfile", "-NonInteractive", "-Command", psScript },
+        UseShellExecute = false,
+        CreateNoWindow = true
+    })?.WaitForExit(10000);
+}
+
+static void UnregisterWallpaperHelperScheduledTask()
+{
+    _ = Process.Start(new ProcessStartInfo
+    {
+        FileName = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe"),
+        ArgumentList = { "-NoProfile", "-NonInteractive", "-Command", "Unregister-ScheduledTask -TaskName 'OmniAsset Wallpaper Helper' -Confirm:$false -ErrorAction SilentlyContinue" },
+        UseShellExecute = false,
+        CreateNoWindow = true
+    })?.WaitForExit(10000);
 }
 
 static void HandleStatusCommand()

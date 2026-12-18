@@ -49,6 +49,12 @@ public class AppDbContext : DbContext, IAppDbContext
     public DbSet<DeviceLocation> DeviceLocations => Set<DeviceLocation>();
     public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
 
+    // Wallpaper & Screen Lock Policy entities
+    public DbSet<WallpaperTemplate> WallpaperTemplates => Set<WallpaperTemplate>();
+    public DbSet<ScreenLockTemplate> ScreenLockTemplates => Set<ScreenLockTemplate>();
+    public DbSet<DeviceConfigurationRule> DeviceConfigurationRules => Set<DeviceConfigurationRule>();
+    public DbSet<DevicePolicyStatus> DevicePolicyStatuses => Set<DevicePolicyStatus>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);
@@ -205,13 +211,17 @@ public class AppDbContext : DbContext, IAppDbContext
 
         modelBuilder.Entity<AssetAssignmentHistory>(b =>
         {
+            var isNpgsql = Database.ProviderName?.Contains("Npgsql", StringComparison.OrdinalIgnoreCase) == true;
+            var assignFilter = isNpgsql ? "\"AssignmentConfirmationTokenHash\" IS NOT NULL" : "[AssignmentConfirmationTokenHash] IS NOT NULL";
+            var returnFilter = isNpgsql ? "\"ReturnTokenHash\" IS NOT NULL" : "[ReturnTokenHash] IS NOT NULL";
+
             b.HasKey(h => h.Id);
             b.HasIndex(h => h.AssignmentConfirmationTokenHash)
                 .IsUnique()
-                .HasFilter("[AssignmentConfirmationTokenHash] IS NOT NULL");
+                .HasFilter(assignFilter);
             b.HasIndex(h => h.ReturnTokenHash)
                 .IsUnique()
-                .HasFilter("[ReturnTokenHash] IS NOT NULL");
+                .HasFilter(returnFilter);
             b.Property(h => h.AssignmentConfirmationTokenHash).HasMaxLength(64);
             b.Property(h => h.ReturnTokenHash).HasMaxLength(64);
             b.Property(h => h.ReturnRemarks).HasMaxLength(2000);
@@ -253,6 +263,82 @@ public class AppDbContext : DbContext, IAppDbContext
             b.HasIndex(a => new { a.TenantId, a.CreatedAtUtc });
         });
 
+        modelBuilder.Entity<TenantSettings>(b =>
+        {
+            b.HasIndex(s => s.OrgEnrollmentKeyHash);
+            b.Property(s => s.OrgEnrollmentKeyHash).HasMaxLength(64);
+            b.Property(s => s.OrgEnrollmentKeyPrefix).HasMaxLength(16);
+        });
+
+        modelBuilder.Entity<WallpaperTemplate>(b =>
+        {
+            b.HasKey(w => w.Id);
+            b.HasIndex(w => new { w.TenantId, w.IsDeleted });
+            b.Property(w => w.Name).HasMaxLength(150).IsRequired();
+            b.Property(w => w.Description).HasMaxLength(500);
+            b.Property(w => w.DesktopFileName).HasMaxLength(256).IsRequired();
+            b.Property(w => w.DesktopStoragePath).HasMaxLength(512).IsRequired();
+            b.Property(w => w.DesktopContentType).HasMaxLength(64).IsRequired();
+            b.Property(w => w.DesktopSha256Hash).HasMaxLength(64).IsRequired();
+            b.Property(w => w.LockScreenFileName).HasMaxLength(256);
+            b.Property(w => w.LockScreenStoragePath).HasMaxLength(512);
+            b.Property(w => w.LockScreenContentType).HasMaxLength(64);
+            b.Property(w => w.LockScreenSha256Hash).HasMaxLength(64);
+        });
+
+        modelBuilder.Entity<ScreenLockTemplate>(b =>
+        {
+            b.HasKey(s => s.Id);
+            b.HasIndex(s => new { s.TenantId, s.IsDeleted });
+            b.Property(s => s.Name).HasMaxLength(150).IsRequired();
+            b.Property(s => s.Description).HasMaxLength(500);
+        });
+
+        modelBuilder.Entity<DeviceConfigurationRule>(b =>
+        {
+            b.HasKey(r => r.Id);
+            b.HasIndex(r => new { r.TenantId, r.RuleType, r.TargetType, r.IsActive });
+            b.HasIndex(r => new { r.TenantId, r.TargetDepartmentId });
+
+            b.HasOne(r => r.TargetDevice)
+                .WithMany()
+                .HasForeignKey(r => r.TargetDeviceId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            b.HasOne(r => r.TargetDepartment)
+                .WithMany()
+                .HasForeignKey(r => r.TargetDepartmentId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            b.HasOne(r => r.WallpaperTemplate)
+                .WithMany()
+                .HasForeignKey(r => r.WallpaperTemplateId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            b.HasOne(r => r.ScreenLockTemplate)
+                .WithMany()
+                .HasForeignKey(r => r.ScreenLockTemplateId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<DevicePolicyStatus>(b =>
+        {
+            b.HasKey(p => p.Id);
+            b.HasIndex(p => new { p.TenantId, p.DeviceId }).IsUnique();
+            b.Property(p => p.WallpaperVersionHash).HasMaxLength(64);
+            b.Property(p => p.ScreenLockVersionHash).HasMaxLength(64);
+            b.Property(p => p.DetectedOsEdition).HasMaxLength(128);
+            b.Property(p => p.DesktopErrorMessage).HasMaxLength(1000);
+            b.Property(p => p.LockScreenErrorMessage).HasMaxLength(1000);
+            b.Property(p => p.ScreenLockErrorMessage).HasMaxLength(1000);
+            b.Property(p => p.ConflictDetails).HasMaxLength(1000);
+
+            b.HasOne(p => p.Device)
+                .WithMany()
+                .HasForeignKey(p => p.DeviceId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
         // 2. Apply EF Core Global Query Filter for all entities implementing ITenantScoped
         var filterMethod = typeof(AppDbContext).GetMethod(nameof(ConfigureTenantFilter), System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
         foreach (var entityType in modelBuilder.Model.GetEntityTypes())
@@ -271,7 +357,9 @@ public class AppDbContext : DbContext, IAppDbContext
     private void ConfigureTenantFilter<TEntity>(ModelBuilder modelBuilder) where TEntity : class, ITenantScoped
     {
         if (typeof(Asset).IsAssignableFrom(typeof(TEntity))
-            || typeof(Employee).IsAssignableFrom(typeof(TEntity)))
+            || typeof(Employee).IsAssignableFrom(typeof(TEntity))
+            || typeof(WallpaperTemplate).IsAssignableFrom(typeof(TEntity))
+            || typeof(ScreenLockTemplate).IsAssignableFrom(typeof(TEntity)))
         {
             modelBuilder.Entity<TEntity>().HasQueryFilter(e =>
                 !EF.Property<bool>(e, "IsDeleted")

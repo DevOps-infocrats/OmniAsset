@@ -18,13 +18,17 @@ public class ApiIntegrationTests : IClassFixture<WebApplicationFactory<Program>>
 
     public ApiIntegrationTests(WebApplicationFactory<Program> factory)
     {
-        _testDatabase = $"OmniAsset_TestDb_{Guid.NewGuid():N}";
+        _testDatabase = $"omniasset_test_{Guid.NewGuid():N}";
+        Environment.SetEnvironmentVariable("OMNIASSET_BOOTSTRAP_EMAIL", "admin@platform.omniasset.local");
+        Environment.SetEnvironmentVariable("OMNIASSET_BOOTSTRAP_PASSWORD", "PlatformAdmin@2026!");
         _factory = factory.WithWebHostBuilder(builder =>
         {
             builder.UseSetting(
                 "ConnectionStrings:DefaultConnection",
-                $"Server=(localdb)\\MSSQLLocalDB;Database={_testDatabase};Trusted_Connection=True;MultipleActiveResultSets=true;TrustServerCertificate=True;"
+                $"Host=localhost;Port=5432;Database={_testDatabase};Username=postgres;Password=admin123"
             );
+            builder.UseSetting("Database:Provider", "PostgreSQL");
+            builder.UseSetting("Jwt:SecretKey", "IntegrationTestJwtSecretKey_Minimum32CharsLong_2026!");
         });
     }
 
