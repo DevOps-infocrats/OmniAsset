@@ -116,7 +116,11 @@ echo.
 if "%OMNIASSET_API_URLS%"=="" set "OMNIASSET_API_URLS=http://0.0.0.0:5117"
 for /f "usebackq delims=" %%i in (`powershell -NoProfile -Command "(Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -ne '127.0.0.1' -and $_.IPAddress -notlike '169.254.*' -and $_.PrefixOrigin -ne 'WellKnown' } | Select-Object -First 1 -ExpandProperty IPAddress)"`) do set "LAN_IP=%%i"
 echo [INFO] Starting OmniAsset API (%OMNIASSET_API_URLS%) and Web UI (http://localhost:4200)...
-if not "%LAN_IP%"=="" echo [INFO] LAN API URL for other PCs: http://%LAN_IP%:5117 (ensure Windows Firewall allows inbound TCP 5117)
+if not "%LAN_IP%"=="" (
+    echo [INFO] LAN API URL for other PCs: http://%LAN_IP%:5117
+    echo        If remote PCs cannot connect, run in elevated PowerShell:
+    echo        New-NetFirewallRule -DisplayName "OmniAsset API 5117" -Direction Inbound -Protocol TCP -LocalPort 5117 -Action Allow
+)
 echo        Press Ctrl+C to stop.
 echo.
 set "ASPNETCORE_ENVIRONMENT=Development"

@@ -1,6 +1,12 @@
+using System.IO.Compression;
 using FluentAssertions;
 using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.FileProviders;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging.Abstractions;
 using OmniAsset.Api.Controllers;
 using OmniAsset.Application.Common;
 using OmniAsset.Application.DTOs;
@@ -208,5 +214,108 @@ public class OrgZeroTokenEnrollmentTests
         var res4 = DeviceEnrollmentController.ResolvePackagingServerUrl(emptyCfg, "https", "localhost:7076", isDevelopment: false, out var lb4, () => "192.168.1.50");
         res4.Should().Be("https://localhost:7076");
         lb4.Should().BeTrue();
+
+        // 5. Production ignores stale localhost PublicServerUrl and uses real incoming request host
+        var staleLocalCfg = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["AgentPackaging:PublicServerUrl"] = "http://localhost:5117" })
+            .Build();
+        var res5 = DeviceEnrollmentController.ResolvePackagingServerUrl(staleLocalCfg, "https", "itam.company.com", isDevelopment: false, out var lb5, () => "192.168.1.50");
+        res5.Should().Be("https://itam.company.com");
+        lb5.Should().BeFalse();
+    }
+
+    private sealed class FakeWebHostEnvironment(string root) : IHostEnvironment
+    {
+        public string EnvironmentName { get; set; } = Environments.Production;
+        public string ApplicationName { get; set; } = "OmniAsset.Api";
+        public string ContentRootPath { get; set; } = root;
+        public IFileProvider ContentRootFileProvider { get; set; } = new NullFileProvider();
+    }
+
+    [Fact]
+    public async Task DownloadAgentZip_IncludesRequiredEntriesAndScripts_AndFailsIfScriptMissing()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), "OmniAssetZipTest_" + Guid.NewGuid().ToString("N"));
+        var publishDir = Path.Combine(tempRoot, "publish");
+        var scriptsDir = Path.Combine(tempRoot, "scripts");
+        Directory.CreateDirectory(publishDir);
+        Directory.CreateDirectory(scriptsDir);
+
+        try
+        {
+            await File.WriteAllBytesAsync(Path.Combine(publishDir, "OmniAsset.Agent.exe"), new byte[2048]);
+            await File.WriteAllBytesAsync(Path.Combine(publishDir, "OmniAsset.WallpaperHelper.exe"), new byte[2048]);
+            await File.WriteAllBytesAsync(Path.Combine(publishDir, "OmniAsset.Agent.pdb"), new byte[128]);
+            await File.WriteAllTextAsync(Path.Combine(scriptsDir, "install-agent.ps1"), "Write-Host 'ok'");
+            await File.WriteAllTextAsync(Path.Combine(scriptsDir, "uninstall-agent.ps1"), "Write-Host 'uninstall'");
+
+            var (db, ctx, _) = TestDbContextFactory.CreateInMemory(nameof(DownloadAgentZip_IncludesRequiredEntriesAndScripts_AndFailsIfScriptMissing));
+            var (tenant, _) = SeedTenant(db);
+            ctx.SetTenant(tenant.Id, tenant.TenantKey);
+            ctx.SetUser(Guid.NewGuid(), "admin@acme.test", false, TenantRole.TenantAdmin);
+
+            var orgSvc = new OrgEnrollmentService(db, ctx, new FakeAuditService(), new DataProtectionOrgKeyProtector(new EphemeralDataProtectionProvider()));
+            var monitoringSvc = new DeviceAndMonitoringServices(db, ctx, new FakeAuditService());
+
+            var cfg = new ConfigurationBuilder()
+                .AddInMemoryCollection(new Dictionary<string, string?>
+                {
+                    ["AgentArtifacts:Directory"] = publishDir,
+                    ["AgentArtifacts:ScriptsDirectory"] = scriptsDir,
+                    ["AgentPackaging:PublicServerUrl"] = "https://itam.example.com"
+                })
+                .Build();
+
+            var controller = new DeviceEnrollmentController(
+                monitoringSvc,
+                orgSvc,
+                new FakeWebHostEnvironment(tempRoot),
+                cfg,
+                NullLogger<DeviceEnrollmentController>.Instance);
+
+            var httpContext = new DefaultHttpContext();
+            httpContext.Request.Scheme = "https";
+            httpContext.Request.Host = new HostString("itam.example.com");
+            controller.ControllerContext = new ControllerContext { HttpContext = httpContext };
+
+            var result = await controller.DownloadAgentZip(CancellationToken.None) as FileStreamResult;
+            result.Should().NotBeNull();
+            result!.ContentType.Should().Be("application/zip");
+            result.FileDownloadName.Should().Be("OmniAsset-Agent-win-x64.zip");
+            httpContext.Response.Headers.CacheControl.ToString().Should().Be("no-store");
+
+            using var archive = new ZipArchive(result.FileStream, ZipArchiveMode.Read);
+            var entryNames = archive.Entries.Select(e => e.FullName).ToList();
+            entryNames.Should().Contain("OmniAsset.Agent.exe");
+            entryNames.Should().Contain("OmniAsset.WallpaperHelper.exe");
+            entryNames.Should().Contain("appsettings.json");
+            entryNames.Should().Contain("install.bat");
+            entryNames.Should().Contain("scripts/install-agent.ps1");
+            entryNames.Should().Contain("scripts/uninstall-agent.ps1");
+            entryNames.Should().NotContain(n => n.EndsWith(".pdb", StringComparison.OrdinalIgnoreCase));
+
+            using var cfgReader = new StreamReader(archive.GetEntry("appsettings.json")!.Open());
+            var cfgJson = await cfgReader.ReadToEndAsync();
+            cfgJson.Should().Contain("https://itam.example.com");
+            cfgJson.Should().Contain("\"AllowInsecureHttpInDev\": false");
+            cfgJson.Should().Contain("OrgEnrollmentKey");
+            cfgJson.Should().NotContain("SecretKey");
+
+            using var batReader = new StreamReader(archive.GetEntry("install.bat")!.Open());
+            var batText = await batReader.ReadToEndAsync();
+            batText.Should().Contain(@"scripts\install-agent.ps1");
+            batText.Should().Contain(@"PS_SCRIPT");
+
+            // Missing scripts/install-agent.ps1 must fail loudly with HTTP 500
+            File.Delete(Path.Combine(scriptsDir, "install-agent.ps1"));
+            var failResult = await controller.DownloadAgentZip(CancellationToken.None) as ObjectResult;
+            failResult.Should().NotBeNull();
+            failResult!.StatusCode.Should().Be(StatusCodes.Status500InternalServerError);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+                Directory.Delete(tempRoot, recursive: true);
+        }
     }
 }

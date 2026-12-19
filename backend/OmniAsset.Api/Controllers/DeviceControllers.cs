@@ -141,9 +141,31 @@ public class DeviceEnrollmentController : ControllerBase
         var agentExe = publishDir == null ? null : Path.Combine(publishDir, "OmniAsset.Agent.exe");
         if (publishDir == null || agentExe == null || !System.IO.File.Exists(agentExe))
         {
+            _logger.LogError("Agent ZIP packaging failed: OmniAsset.Agent.exe not found in '{PublishDir}'.", publishDir ?? "<unresolved>");
             return NotFound(new
             {
                 message = "Windows Agent win-x64 artifacts are not published yet. Run agent/scripts/publish-agent.ps1."
+            });
+        }
+
+        var helperExe = Path.Combine(publishDir, "OmniAsset.WallpaperHelper.exe");
+        if (!System.IO.File.Exists(helperExe))
+        {
+            _logger.LogError("Agent ZIP packaging failed: OmniAsset.WallpaperHelper.exe not found in '{PublishDir}'.", publishDir);
+            return StatusCode(StatusCodes.Status500InternalServerError, new
+            {
+                message = "Windows Agent win-x64 artifacts are incomplete (missing OmniAsset.WallpaperHelper.exe). Run agent/scripts/publish-agent.ps1."
+            });
+        }
+
+        var scriptsDir = ResolveAgentScriptsDirectory(publishDir);
+        var installScriptPath = scriptsDir == null ? null : Path.Combine(scriptsDir, "install-agent.ps1");
+        if (scriptsDir == null || installScriptPath == null || !System.IO.File.Exists(installScriptPath))
+        {
+            _logger.LogError("Agent ZIP packaging failed: scripts/install-agent.ps1 not found (resolved scriptsDir='{ScriptsDir}', publishDir='{PublishDir}').", scriptsDir ?? "<unresolved>", publishDir);
+            return StatusCode(StatusCodes.Status500InternalServerError, new
+            {
+                message = "Windows Agent packaging failed: scripts/install-agent.ps1 is missing on the server. Copy agent/scripts to the server or set AgentArtifacts:ScriptsDirectory."
             });
         }
 
@@ -210,12 +232,21 @@ public class DeviceEnrollmentController : ControllerBase
                     pause
                     exit /b 1
                 )
-                echo [INFO] Installing OmniAsset Endpoint Agent...
-                powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\install-agent.ps1"
-                if not %ERRORLEVEL%==0 (
-                    echo [ERROR] Installation failed with exit code %ERRORLEVEL%.
+                set "PS_SCRIPT=%~dp0scripts\install-agent.ps1"
+                if not exist "%PS_SCRIPT%" set "PS_SCRIPT=%~dp0install-agent.ps1"
+                if not exist "%PS_SCRIPT%" (
+                    echo [ERROR] Could not find scripts\install-agent.ps1 next to install.bat.
+                    echo         Right-click the .zip -^> Extract All to C:\Temp\OmniAsset-Agent and run install.bat as Administrator.
                     pause
-                    exit /b %ERRORLEVEL%
+                    exit /b 1
+                )
+                echo [INFO] Installing OmniAsset Endpoint Agent...
+                powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%PS_SCRIPT%"
+                set "EXIT_CODE=%ERRORLEVEL%"
+                if not %EXIT_CODE%==0 (
+                    echo [ERROR] Installation failed with exit code %EXIT_CODE%.
+                    pause
+                    exit /b %EXIT_CODE%
                 )
                 echo [OK] OmniAsset Endpoint Agent installed and running.
                 timeout /t 3 /nobreak >nul
@@ -228,17 +259,11 @@ public class DeviceEnrollmentController : ControllerBase
                 batWriter.Write(installBat.Replace("\r\n", "\n").Replace("\n", "\r\n"));
             }
 
-            // Include lifecycle scripts if present
-            var scriptsDir = ResolveAgentScriptsDirectory(publishDir);
-            if (scriptsDir != null)
-            {
-                foreach (var script in new[] { "install-agent.ps1", "uninstall-agent.ps1" })
-                {
-                    var scriptPath = Path.Combine(scriptsDir, script);
-                    if (System.IO.File.Exists(scriptPath))
-                        archive.CreateEntryFromFile(scriptPath, $"scripts/{script}", CompressionLevel.Optimal);
-                }
-            }
+            // Include lifecycle scripts with normalized forward-slash paths
+            archive.CreateEntryFromFile(installScriptPath, "scripts/install-agent.ps1", CompressionLevel.Optimal);
+            var uninstallScriptPath = Path.Combine(scriptsDir, "uninstall-agent.ps1");
+            if (System.IO.File.Exists(uninstallScriptPath))
+                archive.CreateEntryFromFile(uninstallScriptPath, "scripts/uninstall-agent.ps1", CompressionLevel.Optimal);
         }
 
         ms.Position = 0;
@@ -314,8 +339,12 @@ public class DeviceEnrollmentController : ControllerBase
         var configured = configuration["AgentPackaging:PublicServerUrl"]?.Trim();
         if (!string.IsNullOrWhiteSpace(configured) && Uri.TryCreate(configured, UriKind.Absolute, out var cfgUri))
         {
-            isLoopback = IsLoopbackHost(cfgUri.Host);
-            return configured.TrimEnd('/');
+            var cfgIsLoopback = IsLoopbackHost(cfgUri.Host);
+            if (isDevelopment || !cfgIsLoopback)
+            {
+                isLoopback = cfgIsLoopback;
+                return configured.TrimEnd('/');
+            }
         }
 
         var fallbackOrigin = $"{(string.IsNullOrWhiteSpace(requestScheme) ? "http" : requestScheme)}://{(string.IsNullOrWhiteSpace(requestHost) ? "localhost:5117" : requestHost)}";

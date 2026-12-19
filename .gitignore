@@ -1,7 +1,6 @@
 # .NET build artifacts
 **/bin/
 **/obj/
-
 .vs/
 
 # Angular / Node
@@ -49,6 +48,3 @@ replay_pid*
 Thumbs.db
 *.user
 *.suo
-deployment/
-.env
-docker-compose.yml

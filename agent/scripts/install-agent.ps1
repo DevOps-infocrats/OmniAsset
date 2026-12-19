@@ -19,15 +19,24 @@ $ErrorActionPreference = "Stop"
 function Test-ServerTcpReachable {
     param([string]$Url)
     try {
-        $uri = [System.Uri]$Url
+        $uri = [System.Uri]$Url.Trim()
         $port = if ($uri.IsDefaultPort) { if ($uri.Scheme -eq 'https') { 443 } else { 80 } } else { $uri.Port }
+    } catch {
+        return @{ Ok = $false; Host = $Url; Port = 0; Error = $_.Exception.Message }
+    }
+
+    $client = $null
+    try {
         $client = New-Object System.Net.Sockets.TcpClient
         $task = $client.ConnectAsync($uri.Host, $port)
-        $ok = $task.Wait(5000) -and $client.Connected
-        $client.Close()
-        return @{ Ok = $ok; Host = $uri.Host; Port = $port }
+        $completed = $task.Wait(5000)
+        $ok = $completed -and $client.Connected
+        return @{ Ok = $ok; Host = $uri.Host; Port = $port; Error = $(if (-not $completed) { "Timed out after 5s" } else { $null }) }
     } catch {
-        return @{ Ok = $false; Host = $Url; Port = 0 }
+        $msg = if ($_.Exception.InnerException) { $_.Exception.InnerException.Message } else { $_.Exception.Message }
+        return @{ Ok = $false; Host = $uri.Host; Port = $port; Error = $msg }
+    } finally {
+        if ($client) { $client.Dispose() }
     }
 }
 
@@ -42,9 +51,24 @@ if (-not (Test-Path (Join-Path $SourceDir "OmniAsset.Agent.exe"))) {
     $SourceDir = $PSScriptRoot
 }
 
+# Unblock downloaded package files silently (handles Mark-of-the-Web from browser ZIP downloads)
+foreach ($dir in @($PSScriptRoot, $SourceDir) | Select-Object -Unique) {
+    if (Test-Path $dir) {
+        Get-ChildItem -Path $dir -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.Extension -in @('.ps1', '.exe', '.dll') } |
+            ForEach-Object { try { Unblock-File -Path $_.FullName -ErrorAction SilentlyContinue } catch {} }
+    }
+}
+
 $AgentSrc = Join-Path $SourceDir "OmniAsset.Agent.exe"
 if (-not (Test-Path $AgentSrc)) {
     Write-Error "OmniAsset.Agent.exe not found in '$SourceDir'."
+    exit 1
+}
+
+$HelperSrc = Join-Path $SourceDir "OmniAsset.WallpaperHelper.exe"
+if (-not (Test-Path $HelperSrc)) {
+    Write-Error "OmniAsset.WallpaperHelper.exe not found in '$SourceDir'. Re-download the complete Windows Agent (.zip)."
     exit 1
 }
 
@@ -60,13 +84,38 @@ Get-ChildItem -Path $SourceDir -File | ForEach-Object {
     Copy-Item -Path $_.FullName -Destination (Join-Path $InstallDir $_.Name) -Force
 }
 
+# Language-independent SIDs: SYSTEM (S-1-5-18), Administrators (S-1-5-32-544), Users (S-1-5-32-545)
+$SystemSid = New-Object System.Security.Principal.SecurityIdentifier("S-1-5-18")
+$AdminsSid = New-Object System.Security.Principal.SecurityIdentifier("S-1-5-32-544")
+$UsersSid  = New-Object System.Security.Principal.SecurityIdentifier("S-1-5-32-545")
+
 # Restrict Program Files\OmniAsset\Agent ACLs (SYSTEM & Admins FullControl; Users ReadAndExecute)
 $Acl = Get-Acl $InstallDir
 $Acl.SetAccessRuleProtection($true, $false)
-$Acl.SetAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule("NT AUTHORITY\SYSTEM", "FullControl", "ContainerInherit,ObjectInherit", "None", "Allow")))
-$Acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule("BUILTIN\Administrators", "FullControl", "ContainerInherit,ObjectInherit", "None", "Allow")))
-$Acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule("BUILTIN\Users", "ReadAndExecute", "ContainerInherit,ObjectInherit", "None", "Allow")))
+$Acl.SetAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($SystemSid, "FullControl", "ContainerInherit,ObjectInherit", "None", "Allow")))
+$Acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($AdminsSid, "FullControl", "ContainerInherit,ObjectInherit", "None", "Allow")))
+$Acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($UsersSid, "ReadAndExecute", "ContainerInherit,ObjectInherit", "None", "Allow")))
 Set-Acl -Path $InstallDir -AclObject $Acl
+
+# Ensure ProgramData\OmniAsset\Wallpapers and Logs directories exist with explicit SID ACLs
+$ProgramDataOmni = Join-Path $env:ProgramData "OmniAsset"
+$WallpapersDir = Join-Path $ProgramDataOmni "Wallpapers"
+$LogsDir = Join-Path $ProgramDataOmni "Logs"
+New-Item -ItemType Directory -Path $WallpapersDir -Force | Out-Null
+New-Item -ItemType Directory -Path $LogsDir -Force | Out-Null
+
+$WpAcl = Get-Acl $WallpapersDir
+$WpAcl.SetAccessRuleProtection($true, $false)
+$WpAcl.SetAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($SystemSid, "FullControl", "ContainerInherit,ObjectInherit", "None", "Allow")))
+$WpAcl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($AdminsSid, "FullControl", "ContainerInherit,ObjectInherit", "None", "Allow")))
+$WpAcl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($UsersSid, "ReadAndExecute", "ContainerInherit,ObjectInherit", "None", "Allow")))
+Set-Acl -Path $WallpapersDir -AclObject $WpAcl
+
+$LogAcl = Get-Acl $LogsDir
+$LogAcl.SetAccessRuleProtection($true, $false)
+$LogAcl.SetAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($SystemSid, "FullControl", "ContainerInherit,ObjectInherit", "None", "Allow")))
+$LogAcl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($AdminsSid, "FullControl", "ContainerInherit,ObjectInherit", "None", "Allow")))
+Set-Acl -Path $LogsDir -AclObject $LogAcl
 
 $AgentExe = Join-Path $InstallDir "OmniAsset.Agent.exe"
 $AppSettingsPath = Join-Path $InstallDir "appsettings.json"
@@ -89,7 +138,8 @@ if (-not [string]::IsNullOrWhiteSpace($ServerUrl) -and -not [string]::IsNullOrWh
             $targetUrl = [string]$Cfg.ServerUrl
             $probe = Test-ServerTcpReachable -Url $targetUrl
             if (-not $probe.Ok) {
-                Write-Warning "Cannot reach OmniAsset API at '$targetUrl' (TCP $($probe.Host):$($probe.Port) failed)."
+                $detail = if ($probe.Error) { " - $($probe.Error)" } else { "" }
+                Write-Warning "Cannot reach OmniAsset API at '$targetUrl' (TCP $($probe.Host):$($probe.Port) failed$detail)."
                 if ($probe.Host -eq 'localhost' -or $probe.Host -eq '127.0.0.1') {
                     Write-Warning "'localhost' points to THIS Windows PC, not your OmniAsset server. Either start OmniAsset API on this machine, re-download the ZIP after configuring AgentPackaging:PublicServerUrl, or re-run with -ServerUrl http://<SERVER_LAN_IP>:5117."
                 } else {
@@ -108,6 +158,8 @@ if (-not [string]::IsNullOrWhiteSpace($ServerUrl) -and -not [string]::IsNullOrWh
                         $Cfg.ServerUrl = $overrideUrl
                         if ($overrideUrl.StartsWith("http://", [System.StringComparison]::OrdinalIgnoreCase)) {
                             $Cfg | Add-Member -NotePropertyName "AllowInsecureHttpInDev" -NotePropertyValue $true -Force
+                        } elseif ($overrideUrl.StartsWith("https://", [System.StringComparison]::OrdinalIgnoreCase)) {
+                            $Cfg | Add-Member -NotePropertyName "AllowInsecureHttpInDev" -NotePropertyValue $false -Force
                         }
                         $Cfg | ConvertTo-Json -Depth 5 | Set-Content -Path $AppSettingsPath -Encoding UTF8
                     } else {
@@ -148,4 +200,12 @@ if (Test-Path $HelperExe) {
     Register-ScheduledTask -TaskName "OmniAsset Wallpaper Helper" -Action $Action -Trigger $Trigger -Principal $TaskPrincipal -Settings $Settings -Force | Out-Null
 }
 
+$SvcCheck = Get-Service -Name "OmniAssetAgent" -ErrorAction Stop
+$SvcCheck.WaitForStatus('Running', [TimeSpan]::FromSeconds(15))
+if ($SvcCheck.Status -ne 'Running') {
+    Write-Error "OmniAssetAgent service is not running (status: $($SvcCheck.Status))."
+    exit 1
+}
+
 Write-Host "OmniAsset Endpoint Agent installed and running silently as Windows Service 'OmniAssetAgent'."
+Write-Host "Note: Ensure Windows Settings -> Privacy & security -> Location is ON for Wi-Fi-level location accuracy."

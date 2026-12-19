@@ -70,6 +70,16 @@ if (Test-Path $HelperProj) {
 # Remove any residual .pdb files if produced by dependencies
 Get-ChildItem -Path $OutputDir -Filter "*.pdb" -File -ErrorAction SilentlyContinue | Remove-Item -Force
 
+# Copy lifecycle scripts into publish\win-x64\scripts so server artifact deploys stay complete
+$ScriptsOutDir = Join-Path $OutputDir "scripts"
+New-Item -ItemType Directory -Path $ScriptsOutDir -Force | Out-Null
+foreach ($script in @("install-agent.ps1", "uninstall-agent.ps1")) {
+    $srcScript = Join-Path $PSScriptRoot $script
+    if (Test-Path $srcScript) {
+        Copy-Item -Path $srcScript -Destination (Join-Path $ScriptsOutDir $script) -Force
+    }
+}
+
 if (-not (Test-Path $AgentExe)) {
     Write-Error "Published OmniAsset.Agent.exe not found at $AgentExe"
     exit 1
