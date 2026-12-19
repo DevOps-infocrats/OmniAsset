@@ -116,7 +116,8 @@ public record ApplyConfigurationRuleRequest(
     Guid? TargetDepartmentId,
     Guid? WallpaperTemplateId,
     Guid? ScreenLockTemplateId,
-    DateTime? ScheduledAtUtc = null
+    DateTime? ScheduledAtUtc = null,
+    bool ReplaceOverrides = false
 );
 
 public record ResetDevicePolicyRequest(

@@ -133,7 +133,7 @@ public class Worker : BackgroundService
 
     private async Task RunWallpaperPolicyLoopAsync(CancellationToken stoppingToken)
     {
-        var intervalSeconds = Math.Max(30, _configuration.GetValue("WallpaperPollIntervalSeconds", 120));
+        var intervalSeconds = Math.Max(30, _configuration.GetValue("WallpaperPollIntervalSeconds", 45));
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(intervalSeconds));
 
         do

@@ -801,6 +801,88 @@ public class WallpaperAndScreenLockTests : IDisposable
         statusA.WallpaperVersionHash.Should().BeNull();
     }
 
+    [Fact]
+    public async Task AutoReplace_IndividualDeviceAndGlobalRules_DeactivatesOldAndMarksPendingWithoutManualRemoval()
+    {
+        var dbName = nameof(AutoReplace_IndividualDeviceAndGlobalRules_DeactivatesOldAndMarksPendingWithoutManualRemoval);
+        var (adminDb, adminCtx, _) = TestDbContextFactory.CreateInMemory(dbName);
+        var storage = CreateStorage();
+        var tenantA = Guid.NewGuid();
+        var tenantB = Guid.NewGuid();
+
+        adminCtx.SetTenant(tenantA, "tenant-a");
+        adminCtx.SetUser(Guid.NewGuid(), "admin@a.test", false, TenantRole.TenantAdmin);
+        var devA = new Device { Id = Guid.NewGuid(), TenantId = tenantA, Hostname = "PC-A", OperatingSystem = "Windows 11 Pro" };
+        adminDb.Devices.Add(devA);
+
+        var (dbB, ctxB, _) = TestDbContextFactory.CreateInMemory(dbName);
+        ctxB.SetTenant(tenantB, "tenant-b");
+        ctxB.SetUser(Guid.NewGuid(), "admin@b.test", false, TenantRole.TenantAdmin);
+        var devB = new Device { Id = Guid.NewGuid(), TenantId = tenantB, Hostname = "PC-B", OperatingSystem = "Windows 11 Pro" };
+        dbB.Devices.Add(devB);
+        await adminDb.SaveChangesAsync();
+        await dbB.SaveChangesAsync();
+
+        var svcA = CreateService(adminDb, adminCtx, storage);
+        var svcB = CreateService(dbB, ctxB, storage);
+
+        await using var png1 = new MemoryStream(CreateValidPngBytes(1920, 1080));
+        var tpl1 = await svcA.CreateWallpaperTemplateAsync(new CreateWallpaperTemplateInput(
+            "WP 1", null, WallpaperStyle.Fill, false, false, null, "1.png", "image/png", png1));
+        await using var png2 = new MemoryStream(CreateValidPngBytes(2560, 1440));
+        var tpl2 = await svcA.CreateWallpaperTemplateAsync(new CreateWallpaperTemplateInput(
+            "WP 2", null, WallpaperStyle.Fit, false, false, null, "2.png", "image/png", png2));
+
+        await using var pngB = new MemoryStream(CreateValidPngBytes(1920, 1080));
+        var tplB = await svcB.CreateWallpaperTemplateAsync(new CreateWallpaperTemplateInput(
+            "WP B", null, WallpaperStyle.Fill, false, true, null, "b.png", "image/png", pngB));
+
+        // 1. Assign Rule A to devA, simulate Applied, then assign Rule B without removing Rule A
+        var ruleA = await svcA.ApplyRuleAsync(new ApplyConfigurationRuleRequest(
+            ConfigurationRuleType.Wallpaper, ConfigurationTargetType.IndividualDevice, devA.Id, null, tpl1.Id, null));
+
+        var (agentDb, agentCtx, _) = TestDbContextFactory.CreateInMemory(dbName);
+        var agentSvc = CreateService(agentDb, agentCtx, storage);
+        var eff1 = await agentSvc.GetEffectivePolicyForDeviceAsync(devA);
+        await agentSvc.ReportDeviceStatusAsync(devA, new AgentWallpaperStatusReportRequest(
+            eff1!.Wallpaper!.RuleId, tpl1.Id, eff1.Wallpaper.VersionHash, null, null, null,
+            WallpaperApplyStatus.Applied, WallpaperApplyStatus.NotConfigured, ScreenLockApplyStatus.NotConfigured,
+            "Windows 11 Pro", null, null, null, null, null, null, false, null));
+
+        var ruleB = await svcA.ApplyRuleAsync(new ApplyConfigurationRuleRequest(
+            ConfigurationRuleType.Wallpaper, ConfigurationTargetType.IndividualDevice, devA.Id, null, tpl2.Id, null));
+
+        (await adminDb.DeviceConfigurationRules.FindAsync(ruleA.Id))!.IsActive.Should().BeFalse();
+        (await adminDb.DeviceConfigurationRules.FindAsync(ruleB.Id))!.IsActive.Should().BeTrue();
+
+        var eff2 = await agentSvc.GetEffectivePolicyForDeviceAsync(devA);
+        eff2!.Wallpaper!.TemplateId.Should().Be(tpl2.Id);
+
+        var stAfterDeviceReplace = adminDb.DevicePolicyStatuses.Single(s => s.DeviceId == devA.Id);
+        stAfterDeviceReplace.DesktopStatus.Should().Be(WallpaperApplyStatus.Pending);
+
+        // 2. Active IsResetRule on devA is automatically deactivated when assigning new wallpaper
+        await svcA.ResetDeviceAsync(devA.Id, new ResetDevicePolicyRequest(true, true, false));
+        await svcA.ApplyRuleAsync(new ApplyConfigurationRuleRequest(
+            ConfigurationRuleType.Wallpaper, ConfigurationTargetType.IndividualDevice, devA.Id, null, tpl1.Id, null));
+        var effAfterReset = await agentSvc.GetEffectivePolicyForDeviceAsync(devA);
+        effAfterReset!.Wallpaper!.ResetDesktop.Should().BeFalse();
+        effAfterReset.Wallpaper.TemplateId.Should().Be(tpl1.Id);
+
+        // 3. Global AllTenantDevices with ReplaceOverrides=true deactivates prior device overrides & previous global rules
+        var global1 = await svcA.ApplyRuleAsync(new ApplyConfigurationRuleRequest(
+            ConfigurationRuleType.Wallpaper, ConfigurationTargetType.AllTenantDevices, null, null, tpl1.Id, null));
+        var global2 = await svcA.ApplyRuleAsync(new ApplyConfigurationRuleRequest(
+            ConfigurationRuleType.Wallpaper, ConfigurationTargetType.AllTenantDevices, null, null, tpl2.Id, null, null, ReplaceOverrides: true));
+
+        (await adminDb.DeviceConfigurationRules.FindAsync(global1.Id))!.IsActive.Should().BeFalse();
+        (await adminDb.DeviceConfigurationRules.FindAsync(global2.Id))!.IsActive.Should().BeTrue();
+        (await agentSvc.GetEffectivePolicyForDeviceAsync(devA))!.Wallpaper!.TemplateId.Should().Be(tpl2.Id);
+
+        // 4. Tenant B's active global rule was never deactivated by Tenant A
+        (await agentSvc.GetEffectivePolicyForDeviceAsync(devB))!.Wallpaper!.TemplateId.Should().Be(tplB.Id);
+    }
+
     private sealed class CapturingAuditService(Action<string> onLog) : IAuditService
     {
         public Task LogTenantActivityAsync(string action, string entityName, string? entityId, object? oldValues = null, object? newValues = null)

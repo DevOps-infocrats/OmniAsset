@@ -175,6 +175,7 @@ public class WallpaperModuleService : IWallpaperModuleService
             };
             _db.DeviceConfigurationRules.Add(rule);
             createdRules.Add(rule);
+            await MarkAffectedDeviceStatusesPendingAsync(tenantId, ConfigurationRuleType.Wallpaper, ConfigurationTargetType.AllTenantDevices, null, null, ct);
         }
 
         await _db.SaveChangesAsync(ct);
@@ -251,6 +252,7 @@ public class WallpaperModuleService : IWallpaperModuleService
         template.IsActive = input.IsActive;
         template.UpdatedAtUtc = DateTime.UtcNow;
 
+        await MarkTemplateDeviceStatusesPendingAsync(tenantId, ConfigurationRuleType.Wallpaper, template.Id, ct);
         await _db.SaveChangesAsync(ct);
 
         await _auditService.LogTenantActivityAsync(
@@ -370,6 +372,7 @@ public class WallpaperModuleService : IWallpaperModuleService
         if (request.ApplyToAllDevices)
         {
             await DeactivateExistingRulesAsync(tenantId, ConfigurationRuleType.ScreenLock, ConfigurationTargetType.AllTenantDevices, null, null, ct);
+            await DeactivateResetRulesAsync(tenantId, ConfigurationRuleType.ScreenLock, ct);
             var rule = new DeviceConfigurationRule
             {
                 Id = Guid.NewGuid(),
@@ -384,6 +387,7 @@ public class WallpaperModuleService : IWallpaperModuleService
             };
             _db.DeviceConfigurationRules.Add(rule);
             createdRules.Add(rule);
+            await MarkAffectedDeviceStatusesPendingAsync(tenantId, ConfigurationRuleType.ScreenLock, ConfigurationTargetType.AllTenantDevices, null, null, ct);
         }
 
         await _db.SaveChangesAsync(ct);
@@ -417,6 +421,7 @@ public class WallpaperModuleService : IWallpaperModuleService
         template.IsActive = request.IsActive;
         template.UpdatedAtUtc = DateTime.UtcNow;
 
+        await MarkTemplateDeviceStatusesPendingAsync(tenantId, ConfigurationRuleType.ScreenLock, template.Id, ct);
         await _db.SaveChangesAsync(ct);
 
         await _auditService.LogTenantActivityAsync(
@@ -560,10 +565,18 @@ public class WallpaperModuleService : IWallpaperModuleService
         if (request.TargetType == ConfigurationTargetType.AllTenantDevices)
         {
             await DeactivateResetRulesAsync(tenantId, request.RuleType, ct);
+            if (request.ReplaceOverrides)
+            {
+                await DeactivateAllOverridesForRuleTypeAsync(tenantId, request.RuleType, ct);
+            }
         }
         else if (request.TargetType == ConfigurationTargetType.Department && targetDepartmentId.HasValue)
         {
             await DeactivateDepartmentResetRulesAsync(tenantId, request.RuleType, targetDepartmentId.Value, ct);
+            if (request.ReplaceOverrides)
+            {
+                await DeactivateDepartmentDeviceOverridesAsync(tenantId, request.RuleType, targetDepartmentId.Value, ct);
+            }
         }
 
         var rule = new DeviceConfigurationRule
@@ -584,6 +597,7 @@ public class WallpaperModuleService : IWallpaperModuleService
         };
 
         _db.DeviceConfigurationRules.Add(rule);
+        await MarkAffectedDeviceStatusesPendingAsync(tenantId, request.RuleType, request.TargetType, targetDeviceId, targetDepartmentId, ct);
         await _db.SaveChangesAsync(ct);
 
         await _auditService.LogTenantActivityAsync(
@@ -1207,6 +1221,129 @@ public class WallpaperModuleService : IWallpaperModuleService
         {
             rule.IsActive = false;
             rule.UpdatedAtUtc = DateTime.UtcNow;
+        }
+    }
+
+    private async Task DeactivateAllOverridesForRuleTypeAsync(
+        Guid tenantId,
+        ConfigurationRuleType ruleType,
+        CancellationToken ct)
+    {
+        var overrides = await _db.DeviceConfigurationRules
+            .Where(r => r.TenantId == tenantId
+                     && r.IsActive
+                     && r.RuleType == ruleType
+                     && r.TargetType != ConfigurationTargetType.AllTenantDevices)
+            .ToListAsync(ct);
+
+        foreach (var rule in overrides)
+        {
+            rule.IsActive = false;
+            rule.UpdatedAtUtc = DateTime.UtcNow;
+        }
+    }
+
+    private async Task DeactivateDepartmentDeviceOverridesAsync(
+        Guid tenantId,
+        ConfigurationRuleType ruleType,
+        Guid departmentId,
+        CancellationToken ct)
+    {
+        var deptDeviceIds = await _db.Devices
+            .AsNoTracking()
+            .Where(d => d.TenantId == tenantId && d.Asset != null && d.Asset.Employee != null && d.Asset.Employee.DepartmentId == departmentId)
+            .Select(d => d.Id)
+            .ToListAsync(ct);
+
+        if (deptDeviceIds.Count == 0)
+            return;
+
+        var overrides = await _db.DeviceConfigurationRules
+            .Where(r => r.TenantId == tenantId
+                     && r.IsActive
+                     && r.RuleType == ruleType
+                     && r.TargetType == ConfigurationTargetType.IndividualDevice
+                     && r.TargetDeviceId != null
+                     && deptDeviceIds.Contains(r.TargetDeviceId.Value))
+            .ToListAsync(ct);
+
+        foreach (var rule in overrides)
+        {
+            rule.IsActive = false;
+            rule.UpdatedAtUtc = DateTime.UtcNow;
+        }
+    }
+
+    private async Task MarkAffectedDeviceStatusesPendingAsync(
+        Guid tenantId,
+        ConfigurationRuleType ruleType,
+        ConfigurationTargetType targetType,
+        Guid? targetDeviceId,
+        Guid? targetDepartmentId,
+        CancellationToken ct)
+    {
+        var statusQuery = _db.DevicePolicyStatuses.Where(s => s.TenantId == tenantId);
+        if (targetType == ConfigurationTargetType.IndividualDevice && targetDeviceId.HasValue)
+        {
+            statusQuery = statusQuery.Where(s => s.DeviceId == targetDeviceId.Value);
+        }
+        else if (targetType == ConfigurationTargetType.Department && targetDepartmentId.HasValue)
+        {
+            var deptDeviceIds = await _db.Devices
+                .AsNoTracking()
+                .Where(d => d.TenantId == tenantId && d.Asset != null && d.Asset.Employee != null && d.Asset.Employee.DepartmentId == targetDepartmentId.Value)
+                .Select(d => d.Id)
+                .ToListAsync(ct);
+
+            if (deptDeviceIds.Count == 0)
+                return;
+
+            statusQuery = statusQuery.Where(s => deptDeviceIds.Contains(s.DeviceId));
+        }
+
+        var statuses = await statusQuery.ToListAsync(ct);
+        ApplyPendingStatus(statuses, ruleType);
+    }
+
+    private async Task MarkTemplateDeviceStatusesPendingAsync(
+        Guid tenantId,
+        ConfigurationRuleType ruleType,
+        Guid templateId,
+        CancellationToken ct)
+    {
+        var activeRules = await _db.DeviceConfigurationRules
+            .AsNoTracking()
+            .Where(r => r.TenantId == tenantId
+                     && r.IsActive
+                     && r.RuleType == ruleType
+                     && (ruleType == ConfigurationRuleType.Wallpaper ? r.WallpaperTemplateId == templateId : r.ScreenLockTemplateId == templateId))
+            .ToListAsync(ct);
+
+        foreach (var r in activeRules)
+        {
+            await MarkAffectedDeviceStatusesPendingAsync(tenantId, ruleType, r.TargetType, r.TargetDeviceId, r.TargetDepartmentId, ct);
+        }
+    }
+
+    private static void ApplyPendingStatus(List<DevicePolicyStatus> statuses, ConfigurationRuleType ruleType)
+    {
+        const string msg = "Rule replaced – waiting for next agent poll";
+        foreach (var st in statuses)
+        {
+            if (ruleType == ConfigurationRuleType.Wallpaper)
+            {
+                st.DesktopStatus = WallpaperApplyStatus.Pending;
+                st.LockScreenStatus = WallpaperApplyStatus.Pending;
+                st.WallpaperVersionHash = null;
+                st.DesktopErrorMessage = msg;
+                st.LockScreenErrorMessage = null;
+            }
+            else
+            {
+                st.ScreenLockStatus = ScreenLockApplyStatus.Pending;
+                st.ScreenLockVersionHash = null;
+                st.ScreenLockErrorMessage = msg;
+            }
         }
     }
 

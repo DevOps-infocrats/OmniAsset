@@ -596,6 +596,7 @@ export interface ApplyConfigurationRuleRequest {
   wallpaperTemplateId?: string | null;
   screenLockTemplateId?: string | null;
   scheduledAtUtc?: string | null;
+  replaceOverrides?: boolean;
 }
 
 export interface ResetDevicePolicyRequest {

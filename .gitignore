@@ -1,8 +1,7 @@
 # .NET build artifacts
 **/bin/
 **/obj/
-**/publish/
-agent/publish/
+
 .vs/
 
 # Angular / Node

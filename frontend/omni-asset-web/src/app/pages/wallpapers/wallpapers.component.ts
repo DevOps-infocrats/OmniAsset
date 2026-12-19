@@ -527,6 +527,12 @@ import {
                 <label class="field-label">Schedule UTC (optional; leave blank for immediate)</label>
                 <input type="datetime-local" [(ngModel)]="assignForm.scheduledLocal" />
               </div>
+              @if (assignForm.targetType === 1 || assignForm.targetType === 2) {
+                <label class="checkbox-label">
+                  <input type="checkbox" [(ngModel)]="assignForm.replaceOverrides" />
+                  <span>Replace existing device/department overrides so all target devices receive this policy immediately</span>
+                </label>
+              }
             </div>
             <div class="card-actions mt-3">
               <button type="button" class="btn btn-primary" (click)="submitAssignRule()">Apply Policy</button>
@@ -889,7 +895,8 @@ export class WallpapersComponent implements OnInit, OnDestroy {
     targetType: 1 as 1 | 2 | 3,
     targetDepartmentId: '',
     targetDeviceId: '',
-    scheduledLocal: ''
+    scheduledLocal: '',
+    replaceOverrides: true
   };
 
   editWpForm = {
@@ -1185,6 +1192,7 @@ export class WallpapersComponent implements OnInit, OnDestroy {
         this.showSuccess('Screen lock template updated.');
         this.loadScreenLockTemplates();
         this.loadRules();
+        this.loadStatuses();
       },
       error: err => this.showError(err?.error?.message || 'Failed to update screen lock template.')
     });
@@ -1201,7 +1209,7 @@ export class WallpapersComponent implements OnInit, OnDestroy {
   }
 
   openAssignModal(kind: 'wallpaper' | 'screenlock', templateId: string, templateName: string): void {
-    this.assignForm = { targetType: 1, targetDepartmentId: '', targetDeviceId: '', scheduledLocal: '' };
+    this.assignForm = { targetType: 1, targetDepartmentId: '', targetDeviceId: '', scheduledLocal: '', replaceOverrides: true };
     this.assignModal.set({ kind, templateId, templateName });
   }
 
@@ -1216,7 +1224,8 @@ export class WallpapersComponent implements OnInit, OnDestroy {
       targetDeviceId: this.assignForm.targetType === 3 ? this.assignForm.targetDeviceId || null : null,
       wallpaperTemplateId: modal.kind === 'wallpaper' ? modal.templateId : null,
       screenLockTemplateId: modal.kind === 'screenlock' ? modal.templateId : null,
-      scheduledAtUtc: this.assignForm.scheduledLocal ? new Date(this.assignForm.scheduledLocal).toISOString() : null
+      scheduledAtUtc: this.assignForm.scheduledLocal ? new Date(this.assignForm.scheduledLocal).toISOString() : null,
+      replaceOverrides: this.assignForm.targetType !== 3 ? this.assignForm.replaceOverrides : false
     }).subscribe({
       next: () => {
         this.assignModal.set(null);
