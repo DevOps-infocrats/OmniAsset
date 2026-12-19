@@ -49,3 +49,6 @@ replay_pid*
 Thumbs.db
 *.user
 *.suo
+deployment/
+.env
+docker-compose.yml
