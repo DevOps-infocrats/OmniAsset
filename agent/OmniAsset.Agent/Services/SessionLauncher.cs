@@ -12,7 +12,9 @@ public record HelperDispatchResult(
     bool Succeeded,
     bool ConflictDetected,
     int ExitCode,
-    string Message
+    string Message,
+    string? LockScreenStatus = null,
+    string? LockScreenMessage = null
 );
 
 public record UserLocationResult(
@@ -54,50 +56,57 @@ public static class SessionLauncher
             return new HelperDispatchResult(false, false, false, err, $"WTSEnumerateSessions failed with Win32 error {err}.");
         }
 
-        int launched = 0;
-        bool anyConflict = false;
-        var failures = new List<string>();
+            int launched = 0;
+            bool anyConflict = false;
+            var failures = new List<string>();
+            string? lockStatus = null;
+            string? lockMessage = null;
 
-        try
-        {
-            var structSize = Marshal.SizeOf<WTS_SESSION_INFO>();
-            for (int i = 0; i < sessionCount; i++)
+            try
             {
-                var info = Marshal.PtrToStructure<WTS_SESSION_INFO>(pSessionInfo + i * structSize);
-                if (info.State != WTS_CONNECTSTATE_CLASS.WTSActive || info.SessionId <= 0)
-                    continue;
+                var structSize = Marshal.SizeOf<WTS_SESSION_INFO>();
+                for (int i = 0; i < sessionCount; i++)
+                {
+                    var info = Marshal.PtrToStructure<WTS_SESSION_INFO>(pSessionInfo + i * structSize);
+                    if (info.State != WTS_CONNECTSTATE_CLASS.WTSActive || info.SessionId <= 0)
+                        continue;
 
-                var sessionResult = LaunchInSession(info.SessionId, helperPath, expectedVersionHash, logger);
-                launched++;
-                if (sessionResult.ConflictDetected)
-                    anyConflict = true;
-                if (!sessionResult.Succeeded)
-                    failures.Add($"Session {info.SessionId}: {sessionResult.Message}");
+                    var sessionResult = LaunchInSession(info.SessionId, helperPath, expectedVersionHash, logger);
+                    launched++;
+                    if (sessionResult.ConflictDetected)
+                        anyConflict = true;
+                    if (!sessionResult.Succeeded)
+                        failures.Add($"Session {info.SessionId}: {sessionResult.Message}");
+                    if (!string.IsNullOrWhiteSpace(sessionResult.LockScreenStatus))
+                    {
+                        lockStatus = sessionResult.LockScreenStatus;
+                        lockMessage = sessionResult.LockScreenMessage;
+                    }
+                }
             }
-        }
-        finally
-        {
-            WTSFreeMemory(pSessionInfo);
-        }
+            finally
+            {
+                WTSFreeMemory(pSessionInfo);
+            }
 
-        if (launched == 0)
-        {
-            // No interactive user logged in right now; Scheduled Task AtLogOn will apply on next login
-            return new HelperDispatchResult(false, true, false, 0,
-                "No active interactive user session; wallpaper queued for next user logon.");
-        }
+            if (launched == 0)
+            {
+                // No interactive user logged in right now; Scheduled Task AtLogOn will apply on next login
+                return new HelperDispatchResult(false, true, false, 0,
+                    "No active interactive user session; wallpaper queued for next user logon.");
+            }
 
-        if (anyConflict)
-        {
-            return new HelperDispatchResult(true, false, true, 20, string.Join(" | ", failures));
-        }
+            if (anyConflict)
+            {
+                return new HelperDispatchResult(true, false, true, 20, string.Join(" | ", failures), lockStatus, lockMessage);
+            }
 
-        if (failures.Count > 0)
-        {
-            return new HelperDispatchResult(true, false, false, 1, string.Join(" | ", failures));
-        }
+            if (failures.Count > 0)
+            {
+                return new HelperDispatchResult(true, false, false, 1, string.Join(" | ", failures), lockStatus, lockMessage);
+            }
 
-        return new HelperDispatchResult(true, true, false, 0, $"Applied across {launched} active session(s).");
+            return new HelperDispatchResult(true, true, false, 0, $"Applied across {launched} active session(s).", lockStatus, lockMessage);
     }
 
     public static UserLocationResult? LaunchLocationReadInActiveSession(string helperPath, ILogger logger)
@@ -221,7 +230,9 @@ public static class SessionLauncher
         if (!proc.WaitForExit(15000))
             return new HelperDispatchResult(true, false, false, -2, "Wallpaper helper timed out.");
 
-        return EvaluateOutcome(proc.ExitCode, expectedVersionHash);
+        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var resultPath = Path.Combine(localAppData, "OmniAsset", "wallpaper-result.json");
+        return EvaluateOutcome(proc.ExitCode, expectedVersionHash, resultPath);
     }
 
     private static HelperDispatchResult LaunchInSession(int sessionId, string helperPath, string expectedVersionHash, ILogger logger)
@@ -299,7 +310,12 @@ public static class SessionLauncher
                 return new HelperDispatchResult(true, false, false, err, $"GetExitCodeProcess failed (Win32 {err}).");
             }
 
-            return EvaluateOutcome((int)exitCode, expectedVersionHash);
+            var profileDir = GetUserProfileDirectoryPath(primaryToken);
+            var resultPath = string.IsNullOrWhiteSpace(profileDir)
+                ? null
+                : Path.Combine(profileDir, "AppData", "Local", "OmniAsset", "wallpaper-result.json");
+
+            return EvaluateOutcome((int)exitCode, expectedVersionHash, resultPath);
         }
         finally
         {
@@ -311,20 +327,55 @@ public static class SessionLauncher
         }
     }
 
-    private static HelperDispatchResult EvaluateOutcome(int exitCode, string expectedVersionHash)
+    private static HelperDispatchResult EvaluateOutcome(int exitCode, string expectedVersionHash, string? resultPath)
     {
+        WallpaperHelperOutcome? outcome = null;
+        if (!string.IsNullOrWhiteSpace(resultPath) && File.Exists(resultPath))
+        {
+            try
+            {
+                outcome = JsonSerializer.Deserialize<WallpaperHelperOutcome>(File.ReadAllText(resultPath), JsonOpts);
+            }
+            catch { /* ignore malformed result */ }
+        }
+
         if (exitCode == 20)
         {
-            return new HelperDispatchResult(true, false, true, exitCode, "Group Policy wallpaper lock detected in user session.");
+            return new HelperDispatchResult(true, false, true, exitCode,
+                outcome?.Message ?? "Group Policy wallpaper lock detected in user session.",
+                outcome?.LockScreenStatus, outcome?.LockScreenMessage);
         }
 
         if (exitCode != 0)
         {
-            return new HelperDispatchResult(true, false, false, exitCode, $"Wallpaper helper exited with code {exitCode}.");
+            return new HelperDispatchResult(true, false, false, exitCode,
+                outcome?.Message ?? $"Wallpaper helper exited with code {exitCode}.",
+                outcome?.LockScreenStatus, outcome?.LockScreenMessage);
         }
 
-        return new HelperDispatchResult(true, true, false, 0, $"Applied (version {expectedVersionHash[..Math.Min(8, expectedVersionHash.Length)]}).");
+        if (outcome != null && !string.IsNullOrWhiteSpace(expectedVersionHash) &&
+            !string.Equals(outcome.VersionHash, expectedVersionHash, StringComparison.OrdinalIgnoreCase))
+        {
+            return new HelperDispatchResult(true, false, false, 0,
+                $"Helper result versionHash mismatch (expected {expectedVersionHash}, got {outcome.VersionHash ?? "null"}).",
+                outcome.LockScreenStatus, outcome.LockScreenMessage);
+        }
+
+        return new HelperDispatchResult(true, true, false, 0,
+            $"Applied (version {expectedVersionHash[..Math.Min(8, expectedVersionHash.Length)]}).",
+            outcome?.LockScreenStatus, outcome?.LockScreenMessage);
     }
+
+    private sealed record WallpaperHelperOutcome(
+        string? VersionHash,
+        int SessionId,
+        string Status,
+        int Win32Error,
+        bool ConflictDetected,
+        string Message,
+        string? LockScreenStatus = null,
+        string? LockScreenMessage = null
+    );
 
     private enum WTS_CONNECTSTATE_CLASS { WTSActive = 0 }
     private enum SECURITY_IMPERSONATION_LEVEL { SecurityImpersonation = 2 }

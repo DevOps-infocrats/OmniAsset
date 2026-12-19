@@ -92,6 +92,7 @@ internal static class Program
             {
                 desktopKey?.SetValue("WallpaperStyle", styleCode, RegistryValueKind.String);
                 desktopKey?.SetValue("TileWallpaper", tileCode, RegistryValueKind.String);
+                desktopKey?.SetValue("WallPaper", fullImagePath, RegistryValueKind.String);
             }
 
             var spiOk = SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0, fullImagePath, SPIF_UPDATEINIFILE | SPIF_SENDWININICHANGE);
@@ -108,8 +109,16 @@ internal static class Program
                 return 3;
             }
 
-            Log(logPath, $"Applied '{fullImagePath}' (SPI={spiOk}, COM={comOk}, version={state.VersionHash}) in session {sessionId}.");
-            WriteResult(resultPath, new WallpaperHelperResult(state.VersionHash, sessionId, "Applied", 0, false, "Applied successfully."));
+            // Best-effort interactive user Lock Screen application (for Pro/Home editions)
+            string? lockStatus = null;
+            string? lockMessage = null;
+            if (state.ApplyLockScreenInUserSession && !state.ResetLockScreen && !string.IsNullOrWhiteSpace(state.LockScreenImagePath))
+            {
+                (lockStatus, lockMessage) = ApplyLockScreenBestEffortAsync(state.LockScreenImagePath, logPath).GetAwaiter().GetResult();
+            }
+
+            Log(logPath, $"Applied '{fullImagePath}' (SPI={spiOk}, COM={comOk}, LockScreen={lockStatus ?? "None"}, version={state.VersionHash}) in session {sessionId}.");
+            WriteResult(resultPath, new WallpaperHelperResult(state.VersionHash, sessionId, "Applied", 0, false, "Applied successfully.", lockStatus, lockMessage));
             return 0;
         }
         catch (Exception ex)
@@ -270,6 +279,63 @@ internal static class Program
         void SetWallpaper([MarshalAs(UnmanagedType.LPWStr)] string? monitorID, [MarshalAs(UnmanagedType.LPWStr)] string wallpaper);
     }
 
+    private static async Task<(string Status, string Message)> ApplyLockScreenBestEffortAsync(string lockImagePath, string logPath)
+    {
+        try
+        {
+            var fullLockPath = Path.GetFullPath(lockImagePath);
+            if (!File.Exists(fullLockPath))
+            {
+                var missingMsg = $"Lock screen image file not found: '{fullLockPath}'.";
+                Log(logPath, missingMsg);
+                return ("Failed", missingMsg);
+            }
+
+            // Detect read-only GPO lock before attempting WinRT change
+            using (var persPolicy = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Policies\Microsoft\Windows\Personalization", writable: false))
+            {
+                if (persPolicy?.GetValue("NoLockScreen") is int noLock && noLock == 1)
+                {
+                    const string gpoMsg = "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\Personalization\\NoLockScreen=1 is enforced by Group Policy.";
+                    Log(logPath, $"LOCKSCREEN_GPO_CONFLICT: {gpoMsg}");
+                    return ("ConflictDetected", gpoMsg);
+                }
+
+                var lockedImg = persPolicy?.GetValue("LockScreenImage")?.ToString();
+                if (!string.IsNullOrWhiteSpace(lockedImg))
+                {
+                    const string gpoMsg = "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\Personalization\\LockScreenImage is enforced by Group Policy.";
+                    Log(logPath, $"LOCKSCREEN_GPO_CONFLICT: {gpoMsg}");
+                    return ("ConflictDetected", gpoMsg);
+                }
+            }
+
+            // Disable Windows Spotlight / rotating lock screen fun facts for the current user
+            try
+            {
+                using var cdmKey = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager", writable: true);
+                cdmKey?.SetValue("RotatingLockScreenEnabled", 0, RegistryValueKind.DWord);
+                cdmKey?.SetValue("RotatingLockScreenOverlayEnabled", 0, RegistryValueKind.DWord);
+            }
+            catch (Exception ex)
+            {
+                Log(logPath, $"ContentDeliveryManager Spotlight disable note: {ex.Message}");
+            }
+
+            var storageFile = await Windows.Storage.StorageFile.GetFileFromPathAsync(fullLockPath);
+            await Windows.System.UserProfile.LockScreen.SetImageFileAsync(storageFile);
+            const string okMsg = "Applied (user-level; policy lock requires Enterprise/Education)";
+            Log(logPath, $"Lock screen applied via WinRT LockScreen.SetImageFileAsync: '{fullLockPath}'.");
+            return ("Applied", okMsg);
+        }
+        catch (Exception ex)
+        {
+            var errMsg = $"0x{ex.HResult:X8}: {ex.Message}";
+            Log(logPath, $"Lock screen WinRT fallback unsupported/failed: {errMsg}");
+            return ("Unsupported", errMsg);
+        }
+    }
+
     private record ActiveWallpaperState(
         string? VersionHash,
         Guid? TemplateId,
@@ -277,7 +343,12 @@ internal static class Program
         string? DesktopSha256,
         int WallpaperStyle,
         bool ResetDesktop,
-        DateTime UpdatedAtUtc
+        DateTime UpdatedAtUtc,
+        string? LockScreenImagePath = null,
+        string? LockScreenSha256 = null,
+        bool UseDesktopImageForLockScreen = false,
+        bool ResetLockScreen = false,
+        bool ApplyLockScreenInUserSession = false
     );
 
     private record WallpaperHelperResult(
@@ -286,7 +357,9 @@ internal static class Program
         string Status,
         int Win32Error,
         bool ConflictDetected,
-        string Message
+        string Message,
+        string? LockScreenStatus = null,
+        string? LockScreenMessage = null
     );
 
     private record UserWallpaperBaseline(

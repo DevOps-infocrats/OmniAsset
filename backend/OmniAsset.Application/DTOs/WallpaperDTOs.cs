@@ -153,7 +153,20 @@ public record DevicePolicyStatusDto(
     string? ConflictDetails,
     DateTime? LastCheckedAtUtc,
     DateTime? LastAppliedAtUtc,
-    int AttemptCount
+    int AttemptCount,
+    bool IsOnline = false,
+    string? OsBuild = null,
+    string? AgentVersion = null,
+    DateTime? LastHeartbeatUtc = null,
+    ConfigurationTargetType? EffectiveRuleTargetType = null,
+    string? ExpectedVersionHash = null,
+    string? AppliedVersionHash = null,
+    bool IsOutOfSync = false,
+    bool IsOverriddenByResetRule = false,
+    DateTime? ScheduledAtUtc = null,
+    string? DesktopReason = null,
+    string? LockScreenReason = null,
+    string? ScreenLockReason = null
 );
 
 public record PagedDevicePolicyStatusResult(

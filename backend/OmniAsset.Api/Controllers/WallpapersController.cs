@@ -191,6 +191,14 @@ public class WallpapersController : ControllerBase
         return NoContent();
     }
 
+    [HttpPost("devices/{deviceId:guid}/repush")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    public async Task<IActionResult> RepushDevice(Guid deviceId, CancellationToken ct)
+    {
+        await _wallpaperService.RepushDeviceAsync(deviceId, ct);
+        return NoContent();
+    }
+
     [HttpGet("devices/status")]
     [ProducesResponseType(typeof(PagedDevicePolicyStatusResult), StatusCodes.Status200OK)]
     public async Task<IActionResult> GetDeviceStatuses(

@@ -494,6 +494,10 @@ export class WallpaperService {
     return this.http.post<void>(`${API_BASE}/wallpapers/devices/${deviceId}/reset`, req);
   }
 
+  repushDevice(deviceId: string): Observable<void> {
+    return this.http.post<void>(`${API_BASE}/wallpapers/devices/${deviceId}/repush`, {});
+  }
+
   getDeviceStatuses(search?: string, departmentId?: string, page = 1, pageSize = 50, deviceId?: string): Observable<PagedDevicePolicyStatusResult> {
     const params: any = { page, pageSize };
     if (search) params.search = search;

@@ -37,6 +37,8 @@ public class WallpaperPolicyService
     private readonly string _lastAppliedMetaPath;
 
     private string? _lastWallpaperHash;
+    private int? _lastLockScreenStatus;
+    private string? _lastLockScreenMessage;
     private string? _lastScreenLockHash;
     private int? _lastAppliedInactivitySecs;
 
@@ -174,7 +176,9 @@ public class WallpaperPolicyService
                 {
                     if (wp.ResetDesktop)
                     {
-                        WriteActiveWallpaperState(new ActiveWallpaperState(wp.VersionHash, null, null, null, WallpaperStyleOption.Fill, true, DateTime.UtcNow));
+                        WriteActiveWallpaperState(new ActiveWallpaperState(
+                            wp.VersionHash, null, null, null, WallpaperStyleOption.Fill, true, DateTime.UtcNow,
+                            null, null, false, wp.ResetLockScreen, false));
                         var resetDispatch = DispatchUserSessionHelper(wp.VersionHash ?? string.Empty);
                         if (resetDispatch.ConflictDetected)
                         {
@@ -210,13 +214,34 @@ public class WallpaperPolicyService
             else if (wp.TemplateId.HasValue && !string.IsNullOrWhiteSpace(wp.DesktopDownloadPath) && !string.IsNullOrWhiteSpace(wp.DesktopSha256Hash))
             {
                 var desktopExt = GuessExtensionFromHashOrDefault(".jpg");
-                var localDesktopPath = FindExistingVerifiedFile(wp.TemplateId.Value, "desktop", wp.DesktopSha256Hash)
-                    ?? await DownloadAndVerifyAsync(baseUrl, creds, wp.DesktopDownloadPath, wp.TemplateId.Value, "desktop", wp.DesktopSha256Hash, desktopExt, ct);
+                var (localDesktopPath, desktopDownloadErr) = FindExistingVerifiedFile(wp.TemplateId.Value, "desktop", wp.DesktopSha256Hash) is { } existingDesktop
+                    ? (existingDesktop, null)
+                    : await DownloadAndVerifyAsync(baseUrl, creds, wp.DesktopDownloadPath, wp.TemplateId.Value, "desktop", wp.DesktopSha256Hash, desktopExt, ct);
+
+                // Resolve & download lock screen image independently before dispatching helper
+                string? activeLockPath = null;
+                var lockWanted = wp.ApplyLockScreen && !string.IsNullOrWhiteSpace(wp.LockScreenDownloadPath) && !string.IsNullOrWhiteSpace(wp.LockScreenSha256Hash);
+                if (lockWanted)
+                {
+                    var (foundOrDownloadedLock, lockDownloadErr) = FindExistingVerifiedFile(wp.TemplateId.Value, "lockscreen", wp.LockScreenSha256Hash!) is { } existingLock
+                        ? (existingLock, null)
+                        : await DownloadAndVerifyAsync(baseUrl, creds, wp.LockScreenDownloadPath!, wp.TemplateId.Value, "lockscreen", wp.LockScreenSha256Hash!, ".jpg", ct);
+                    activeLockPath = foundOrDownloadedLock;
+
+                    if (activeLockPath == null)
+                    {
+                        lockScreenStatus = WallpaperApplyStatusCode.Failed;
+                        lockErr = lockDownloadErr ?? "Lock screen image download failed or SHA-256 verification failed.";
+                    }
+                }
+
+                var isEnterpriseOrEdu = IsLockScreenPolicySupported(editionId);
+                var applyLockInUserSession = lockWanted && activeLockPath != null && !isEnterpriseOrEdu;
 
                 if (localDesktopPath == null)
                 {
                     desktopStatus = WallpaperApplyStatusCode.Failed;
-                    desktopErr = "Desktop wallpaper download failed or SHA-256 verification failed.";
+                    desktopErr = desktopDownloadErr ?? "Desktop wallpaper download failed or SHA-256 verification failed.";
                 }
                 else
                 {
@@ -229,7 +254,13 @@ public class WallpaperPolicyService
                             wp.DesktopSha256Hash,
                             wp.WallpaperStyle,
                             false,
-                            DateTime.UtcNow));
+                            DateTime.UtcNow,
+                            activeLockPath != null ? Path.GetFullPath(activeLockPath) : null,
+                            wp.LockScreenSha256Hash,
+                            string.Equals(wp.LockScreenSha256Hash, wp.DesktopSha256Hash, StringComparison.OrdinalIgnoreCase),
+                            false,
+                            applyLockInUserSession));
+
                         var dispatch = DispatchUserSessionHelper(wp.VersionHash ?? string.Empty);
                         if (dispatch.ConflictDetected)
                         {
@@ -247,46 +278,46 @@ public class WallpaperPolicyService
                         {
                             desktopStatus = WallpaperApplyStatusCode.Applied;
                         }
+
+                        if (lockWanted && activeLockPath != null)
+                        {
+                            if (isEnterpriseOrEdu)
+                            {
+                                var applied = TryApplyPersonalizationCspLockScreen(activeLockPath);
+                                lockScreenStatus = applied ? WallpaperApplyStatusCode.Applied : WallpaperApplyStatusCode.Failed;
+                                lockErr = applied ? null : "Failed to write PersonalizationCSP registry keys.";
+                            }
+                            else if (!dispatch.Dispatched)
+                            {
+                                lockScreenStatus = WallpaperApplyStatusCode.Pending;
+                                lockErr = "No active interactive user session; lock screen queued for next user logon.";
+                            }
+                            else
+                            {
+                                (lockScreenStatus, lockErr) = dispatch.LockScreenStatus switch
+                                {
+                                    "Applied" => (WallpaperApplyStatusCode.Applied, dispatch.LockScreenMessage),
+                                    "ConflictDetected" => (WallpaperApplyStatusCode.ConflictDetected, dispatch.LockScreenMessage),
+                                    "Failed" => (WallpaperApplyStatusCode.Failed, dispatch.LockScreenMessage),
+                                    _ => (WallpaperApplyStatusCode.Unsupported, dispatch.LockScreenMessage ?? $"Lock screen change unsupported on {detectedEdition}.")
+                                };
+                                if (lockScreenStatus == WallpaperApplyStatusCode.ConflictDetected && !string.IsNullOrWhiteSpace(lockErr))
+                                {
+                                    conflictDetected = true;
+                                    conflictNotes.Add(lockErr);
+                                }
+                            }
+                        }
                     }
                     else
                     {
                         desktopStatus = WallpaperApplyStatusCode.Applied;
-                    }
-                }
-
-                string? activeLockPath = null;
-                // Independent Lock Screen Handling
-                if (wp.ApplyLockScreen && !string.IsNullOrWhiteSpace(wp.LockScreenDownloadPath) && !string.IsNullOrWhiteSpace(wp.LockScreenSha256Hash))
-                {
-                    if (!IsLockScreenPolicySupported(editionId) && !IsProEdition(editionId))
-                    {
-                        lockScreenStatus = WallpaperApplyStatusCode.Unsupported;
-                        lockErr = $"Lock screen policy CSP is unsupported on {detectedEdition}.";
-                    }
-                    else
-                    {
-                        var localLockPath = FindExistingVerifiedFile(wp.TemplateId.Value, "lockscreen", wp.LockScreenSha256Hash)
-                            ?? await DownloadAndVerifyAsync(baseUrl, creds, wp.LockScreenDownloadPath, wp.TemplateId.Value, "lockscreen", wp.LockScreenSha256Hash, ".jpg", ct);
-                        activeLockPath = localLockPath;
-
-                        if (localLockPath == null)
+                        if (lockWanted)
                         {
-                            lockScreenStatus = WallpaperApplyStatusCode.Failed;
-                            lockErr = "Lock screen image download failed or SHA-256 verification failed.";
-                        }
-                        else if (IsProEdition(editionId))
-                        {
-                            var applied = TryApplyPersonalizationCspLockScreen(localLockPath);
-                            lockScreenStatus = applied ? WallpaperApplyStatusCode.Applied : WallpaperApplyStatusCode.Unsupported;
-                            if (!applied)
-                                lockErr = $"PersonalizationCSP lock screen enforcement is restricted on {detectedEdition}.";
-                        }
-                        else
-                        {
-                            var applied = TryApplyPersonalizationCspLockScreen(localLockPath);
-                            lockScreenStatus = applied ? WallpaperApplyStatusCode.Applied : WallpaperApplyStatusCode.Failed;
-                            if (!applied)
-                                lockErr = "Failed to write PersonalizationCSP registry keys.";
+                            lockScreenStatus = _lastLockScreenStatus.HasValue
+                                ? (WallpaperApplyStatusCode)_lastLockScreenStatus.Value
+                                : WallpaperApplyStatusCode.Applied;
+                            lockErr = _lastLockScreenMessage;
                         }
                     }
                 }
@@ -294,6 +325,8 @@ public class WallpaperPolicyService
                 if (desktopStatus == WallpaperApplyStatusCode.Applied)
                 {
                     _lastWallpaperHash = wp.VersionHash;
+                    _lastLockScreenStatus = (int)lockScreenStatus;
+                    _lastLockScreenMessage = lockErr;
                     CleanupUnusedCachedImages(localDesktopPath, activeLockPath);
                 }
             }
@@ -367,7 +400,7 @@ public class WallpaperPolicyService
         await ReportStatusAsync(baseUrl, creds, report, ct);
     }
 
-    private async Task<string?> DownloadAndVerifyAsync(
+    private async Task<(string? Path, string? ErrorReason)> DownloadAndVerifyAsync(
         string baseUrl,
         AgentCredentials creds,
         string downloadPath,
@@ -379,7 +412,7 @@ public class WallpaperPolicyService
     {
         var fullUrl = $"{baseUrl}{downloadPath}";
         if (!IsServerUrlAllowed(fullUrl))
-            return null;
+            return (null, $"Download blocked: HTTPS is required (AllowInsecureHttpInDev is false) for {fullUrl}.");
 
         using var req = new HttpRequestMessage(HttpMethod.Get, fullUrl);
         req.Headers.Add("X-Device-Id", creds.DeviceId.ToString());
@@ -387,7 +420,7 @@ public class WallpaperPolicyService
 
         using var resp = await _httpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
         if (!resp.IsSuccessStatusCode)
-            return null;
+            return (null, $"HTTP {(int)resp.StatusCode} ({resp.ReasonPhrase}) downloading {kind} image.");
 
         var ext = resp.Content.Headers.ContentType?.MediaType switch
         {
@@ -411,17 +444,17 @@ public class WallpaperPolicyService
             {
                 _logger.LogError("SHA-256 verification failed for {Path}. Deleting corrupted file.", tempPath);
                 File.Delete(tempPath);
-                return null;
+                return (null, $"SHA-256 verification failed for {kind} image.");
             }
 
             File.Move(tempPath, targetPath, overwrite: true);
-            return targetPath;
+            return (targetPath, null);
         }
-        catch
+        catch (Exception ex)
         {
             if (File.Exists(tempPath))
                 File.Delete(tempPath);
-            throw;
+            return (null, $"Error saving {kind} image: {ex.Message}");
         }
     }
 
@@ -647,6 +680,8 @@ public class WallpaperPolicyService
             if (meta != null)
             {
                 _lastWallpaperHash = meta.WallpaperHash;
+                _lastLockScreenStatus = meta.LastLockScreenStatus;
+                _lastLockScreenMessage = meta.LastLockScreenMessage;
                 _lastScreenLockHash = meta.ScreenLockHash;
                 _lastAppliedInactivitySecs = meta.LastAppliedInactivitySecs;
             }
@@ -656,7 +691,7 @@ public class WallpaperPolicyService
 
     private void SaveLastAppliedMeta()
     {
-        var meta = new AppliedMeta(_lastWallpaperHash, _lastScreenLockHash, _lastAppliedInactivitySecs);
+        var meta = new AppliedMeta(_lastWallpaperHash, _lastScreenLockHash, _lastAppliedInactivitySecs, _lastLockScreenStatus, _lastLockScreenMessage);
         var temp = $"{_lastAppliedMetaPath}.{Guid.NewGuid():N}.tmp";
         File.WriteAllText(temp, JsonSerializer.Serialize(meta));
         File.Move(temp, _lastAppliedMetaPath, overwrite: true);
@@ -664,5 +699,10 @@ public class WallpaperPolicyService
 
     private static string GuessExtensionFromHashOrDefault(string fallback) => fallback;
 
-    private record AppliedMeta(string? WallpaperHash, string? ScreenLockHash, int? LastAppliedInactivitySecs);
+    private record AppliedMeta(
+        string? WallpaperHash,
+        string? ScreenLockHash,
+        int? LastAppliedInactivitySecs,
+        int? LastLockScreenStatus = null,
+        string? LastLockScreenMessage = null);
 }
