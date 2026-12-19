@@ -661,6 +661,146 @@ public class WallpaperAndScreenLockTests : IDisposable
         status.AttemptCount.Should().Be(2);
     }
 
+    [Fact]
+    public async Task EditTemplateStyleAndUseDesktopForLockScreen_UpdatesHashAndResolvesLockUrl()
+    {
+        var dbName = nameof(EditTemplateStyleAndUseDesktopForLockScreen_UpdatesHashAndResolvesLockUrl);
+        var (adminDb, adminCtx, _) = TestDbContextFactory.CreateInMemory(dbName);
+        var storage = CreateStorage();
+        var tenantId = Guid.NewGuid();
+        adminCtx.SetTenant(tenantId, "acme");
+        adminCtx.SetUser(Guid.NewGuid(), "admin@acme.test", false, TenantRole.TenantAdmin);
+
+        var device = new Device { Id = Guid.NewGuid(), TenantId = tenantId, Hostname = "PC-LOCK", OperatingSystem = "Windows 11 Home Single Language" };
+        adminDb.Devices.Add(device);
+        await adminDb.SaveChangesAsync();
+
+        var adminSvc = CreateService(adminDb, adminCtx, storage);
+        await using var png = new MemoryStream(CreateValidPngBytes());
+        var tpl = await adminSvc.CreateWallpaperTemplateAsync(new CreateWallpaperTemplateInput(
+            "Corp Lock", null, WallpaperStyle.Fill, true, true, null, "lock.png", "image/png", png));
+
+        var (agentDb, agentCtx, _) = TestDbContextFactory.CreateInMemory(dbName);
+        agentCtx.CurrentTenantId.Should().BeNull();
+        agentCtx.IsPlatformAdmin.Should().BeFalse();
+        var agentSvc = CreateService(agentDb, agentCtx, storage);
+
+        var effBefore = await agentSvc.GetEffectivePolicyForDeviceAsync(device);
+        effBefore!.Wallpaper!.ApplyLockScreen.Should().BeTrue();
+        effBefore.Wallpaper.LockScreenDownloadPath.Should().Be($"/api/v1/agent/wallpapers/templates/{tpl.Id}/download/desktop");
+        effBefore.Wallpaper.LockScreenSha256Hash.Should().Be(effBefore.Wallpaper.DesktopSha256Hash);
+
+        await Task.Delay(15);
+        await adminSvc.UpdateWallpaperTemplateAsync(tpl.Id, new UpdateWallpaperTemplateInput(
+            "Corp Lock", null, WallpaperStyle.Fit, true, true));
+
+        var effAfter = await agentSvc.GetEffectivePolicyForDeviceAsync(device);
+        effAfter!.Wallpaper!.WallpaperStyle.Should().Be(WallpaperStyle.Fit);
+        effAfter.Wallpaper.VersionHash.Should().NotBe(effBefore.Wallpaper.VersionHash);
+
+        await agentSvc.ReportDeviceStatusAsync(device, new AgentWallpaperStatusReportRequest(
+            effAfter.Wallpaper.RuleId, tpl.Id, effAfter.Wallpaper.VersionHash, null, null, null,
+            WallpaperApplyStatus.Applied, WallpaperApplyStatus.Unsupported, ScreenLockApplyStatus.NotConfigured,
+            "Windows 11 Home Single Language (CoreSingleLanguage)", null, null, null, null, "0x80070005: Access denied", null, false, null));
+
+        var status = adminDb.DevicePolicyStatuses.Single(s => s.DeviceId == device.Id);
+        status.DesktopStatus.Should().Be(WallpaperApplyStatus.Applied);
+        status.LockScreenStatus.Should().Be(WallpaperApplyStatus.Unsupported);
+    }
+
+    [Fact]
+    public async Task Diagnostics_ReportsReasonsForPendingResetFailedUnsupportedAndOutOfSync()
+    {
+        var dbName = nameof(Diagnostics_ReportsReasonsForPendingResetFailedUnsupportedAndOutOfSync);
+        var (adminDb, adminCtx, _) = TestDbContextFactory.CreateInMemory(dbName);
+        var storage = CreateStorage();
+        var tenantId = Guid.NewGuid();
+        adminCtx.SetTenant(tenantId, "acme");
+        adminCtx.SetUser(Guid.NewGuid(), "admin@acme.test", false, TenantRole.TenantAdmin);
+
+        var dPending = new Device { Id = Guid.NewGuid(), TenantId = tenantId, Hostname = "PC-01-PEND", OperatingSystem = "Windows 11 Pro", LastHeartbeatUtc = DateTime.UtcNow };
+        var dReset = new Device { Id = Guid.NewGuid(), TenantId = tenantId, Hostname = "PC-02-RST", OperatingSystem = "Windows 11 Pro", LastHeartbeatUtc = DateTime.UtcNow };
+        var dFailed = new Device { Id = Guid.NewGuid(), TenantId = tenantId, Hostname = "PC-03-FAIL", OperatingSystem = "Windows 11 Home", LastHeartbeatUtc = DateTime.UtcNow };
+        var dOutOfSync = new Device { Id = Guid.NewGuid(), TenantId = tenantId, Hostname = "PC-04-SYNC", OperatingSystem = "Windows 11 Pro", LastHeartbeatUtc = DateTime.UtcNow };
+        adminDb.Devices.AddRange(dPending, dReset, dFailed, dOutOfSync);
+        await adminDb.SaveChangesAsync();
+
+        var adminSvc = CreateService(adminDb, adminCtx, storage);
+        await using var png = new MemoryStream(CreateValidPngBytes());
+        var tpl = await adminSvc.CreateWallpaperTemplateAsync(new CreateWallpaperTemplateInput(
+            "Diag WP", null, WallpaperStyle.Fill, true, true, null, "diag.png", "image/png", png));
+
+        await adminSvc.ResetDeviceAsync(dReset.Id, new ResetDevicePolicyRequest(ResetDesktop: true, ResetLockScreen: true, ResetScreenLockTimeout: false));
+
+        var (agentDb, agentCtx, _) = TestDbContextFactory.CreateInMemory(dbName);
+        var agentSvc = CreateService(agentDb, agentCtx, storage);
+        await agentSvc.ReportDeviceStatusAsync(dFailed, new AgentWallpaperStatusReportRequest(
+            null, tpl.Id, "stale-hash", null, null, null,
+            WallpaperApplyStatus.Failed, WallpaperApplyStatus.Unsupported, ScreenLockApplyStatus.NotConfigured,
+            "Windows 11 Home", null, null, null, "Helper missing", "0x80070005: Denied", null, false, null));
+
+        await agentSvc.ReportDeviceStatusAsync(dOutOfSync, new AgentWallpaperStatusReportRequest(
+            null, tpl.Id, "old-hash-123", null, null, null,
+            WallpaperApplyStatus.Applied, WallpaperApplyStatus.Applied, ScreenLockApplyStatus.NotConfigured,
+            "Windows 11 Pro", null, null, null, null, null, null, false, null));
+
+        var result = await adminSvc.GetDeviceStatusesAsync(null, null, null, 1, 50);
+        var pendingRow = result.Data.Single(x => x.DeviceId == dPending.Id);
+        pendingRow.IsOutOfSync.Should().BeTrue();
+        pendingRow.DesktopReason.Should().Contain("Pending");
+
+        var resetRow = result.Data.Single(x => x.DeviceId == dReset.Id);
+        resetRow.IsOverriddenByResetRule.Should().BeTrue();
+        resetRow.DesktopReason.Should().Contain("Overridden");
+
+        var failedRow = result.Data.Single(x => x.DeviceId == dFailed.Id);
+        failedRow.DesktopReason.Should().Be("Helper missing");
+        failedRow.LockScreenReason.Should().Be("0x80070005: Denied");
+
+        var oosRow = result.Data.Single(x => x.DeviceId == dOutOfSync.Id);
+        oosRow.IsOutOfSync.Should().BeTrue();
+        oosRow.AppliedVersionHash.Should().Be("old-hash-123");
+        oosRow.ExpectedVersionHash.Should().NotBeNullOrWhiteSpace();
+    }
+
+    [Fact]
+    public async Task RepushDeviceAsync_EnforcesTenantIsolationAndMarksPending()
+    {
+        var dbName = nameof(RepushDeviceAsync_EnforcesTenantIsolationAndMarksPending);
+        var (db, ctx, _) = TestDbContextFactory.CreateInMemory(dbName);
+        var storage = CreateStorage();
+        var tenantA = Guid.NewGuid();
+        var tenantB = Guid.NewGuid();
+
+        ctx.SetTenant(tenantA, "tenant-a");
+        ctx.SetUser(Guid.NewGuid(), "admin@a.test", false, TenantRole.TenantAdmin);
+        var devA = new Device { Id = Guid.NewGuid(), TenantId = tenantA, Hostname = "PC-A", OperatingSystem = "Windows 11 Pro" };
+        var devB = new Device { Id = Guid.NewGuid(), TenantId = tenantB, Hostname = "PC-B", OperatingSystem = "Windows 11 Pro" };
+        db.Devices.AddRange(devA, devB);
+        await db.SaveChangesAsync();
+
+        var svc = CreateService(db, ctx, storage);
+        await using var png = new MemoryStream(CreateValidPngBytes());
+        var tpl = await svc.CreateWallpaperTemplateAsync(new CreateWallpaperTemplateInput(
+            "A WP", null, WallpaperStyle.Fill, false, true, null, "a.png", "image/png", png));
+
+        var (agentDb, agentCtx, _) = TestDbContextFactory.CreateInMemory(dbName);
+        var agentSvc = CreateService(agentDb, agentCtx, storage);
+        await agentSvc.ReportDeviceStatusAsync(devA, new AgentWallpaperStatusReportRequest(
+            null, tpl.Id, "hash-a", null, null, null,
+            WallpaperApplyStatus.Applied, WallpaperApplyStatus.NotConfigured, ScreenLockApplyStatus.NotConfigured,
+            "Windows 11 Pro", null, null, null, null, null, null, false, null));
+
+        // Tenant A cannot re-push Tenant B's device
+        var crossTenant = async () => await svc.RepushDeviceAsync(devB.Id);
+        await crossTenant.Should().ThrowAsync<NotFoundException>();
+
+        await svc.RepushDeviceAsync(devA.Id);
+        var statusA = db.DevicePolicyStatuses.Single(s => s.DeviceId == devA.Id);
+        statusA.DesktopStatus.Should().Be(WallpaperApplyStatus.Pending);
+        statusA.WallpaperVersionHash.Should().BeNull();
+    }
+
     private sealed class CapturingAuditService(Action<string> onLog) : IAuditService
     {
         public Task LogTenantActivityAsync(string action, string entityName, string? entityId, object? oldValues = null, object? newValues = null)

@@ -28,6 +28,7 @@ public interface IWallpaperModuleService
     Task<DeviceConfigurationRuleDto> ApplyRuleAsync(ApplyConfigurationRuleRequest request, CancellationToken ct = default);
     Task RemoveRuleAsync(Guid ruleId, CancellationToken ct = default);
     Task ResetDeviceAsync(Guid deviceId, ResetDevicePolicyRequest request, CancellationToken ct = default);
+    Task RepushDeviceAsync(Guid deviceId, CancellationToken ct = default);
     Task<PagedDevicePolicyStatusResult> GetDeviceStatusesAsync(string? search, Guid? departmentId, Guid? deviceId, int page, int pageSize, CancellationToken ct = default);
     Task<List<DepartmentLookupDto>> GetDepartmentsAsync(CancellationToken ct = default);
 
@@ -678,6 +679,61 @@ public class WallpaperModuleService : IWallpaperModuleService
             new { device.Hostname, request.ResetDesktop, request.ResetLockScreen, request.ResetScreenLockTimeout });
     }
 
+    public async Task RepushDeviceAsync(Guid deviceId, CancellationToken ct = default)
+    {
+        RequireWriteAccess();
+        var tenantId = RequireTenantId();
+        RequireUserId();
+
+        var device = await _db.Devices
+            .Include(d => d.Asset)
+                .ThenInclude(a => a!.Employee)
+            .FirstOrDefaultAsync(d => d.Id == deviceId && d.TenantId == tenantId && !d.IsRevoked, ct)
+            ?? throw new NotFoundException(nameof(Device), deviceId);
+
+        var now = DateTime.UtcNow;
+        var activeRules = await _db.DeviceConfigurationRules
+            .Where(r => r.TenantId == tenantId && r.IsActive && (r.ScheduledAtUtc == null || r.ScheduledAtUtc <= now))
+            .ToListAsync(ct);
+
+        var deptId = device.Asset?.Employee?.DepartmentId;
+        var wpRule = ResolveWinningRule(activeRules, ConfigurationRuleType.Wallpaper, device.Id, deptId);
+        var slRule = ResolveWinningRule(activeRules, ConfigurationRuleType.ScreenLock, device.Id, deptId);
+
+        if (wpRule != null) wpRule.UpdatedAtUtc = now;
+        if (slRule != null) slRule.UpdatedAtUtc = now;
+
+        var status = await _db.DevicePolicyStatuses
+            .FirstOrDefaultAsync(s => s.TenantId == tenantId && s.DeviceId == device.Id, ct);
+
+        if (status != null)
+        {
+            if (wpRule != null)
+            {
+                status.DesktopStatus = WallpaperApplyStatus.Pending;
+                status.LockScreenStatus = WallpaperApplyStatus.Pending;
+                status.WallpaperVersionHash = null;
+                status.DesktopErrorMessage = "Re-push requested by admin; waiting for next agent check-in.";
+                status.LockScreenErrorMessage = null;
+            }
+            if (slRule != null)
+            {
+                status.ScreenLockStatus = ScreenLockApplyStatus.Pending;
+                status.ScreenLockVersionHash = null;
+                status.ScreenLockErrorMessage = "Re-push requested by admin; waiting for next agent check-in.";
+            }
+        }
+
+        await _db.SaveChangesAsync(ct);
+
+        await _auditService.LogTenantActivityAsync(
+            "DevicePolicyRepushRequested",
+            nameof(Device),
+            device.Id.ToString(),
+            null,
+            new { device.Hostname, WallpaperRuleId = wpRule?.Id, ScreenLockRuleId = slRule?.Id });
+    }
+
     public async Task<PagedDevicePolicyStatusResult> GetDeviceStatusesAsync(string? search, Guid? departmentId, Guid? deviceId, int page, int pageSize, CancellationToken ct = default)
     {
         RequireReadAccess();
@@ -728,19 +784,48 @@ public class WallpaperModuleService : IWallpaperModuleService
             .ToDictionaryAsync(s => s.DeviceId, ct);
 
         var now = DateTime.UtcNow;
-        var activeRules = await _db.DeviceConfigurationRules
+        var allActiveRules = await _db.DeviceConfigurationRules
             .AsNoTracking()
             .Include(r => r.WallpaperTemplate)
             .Include(r => r.ScreenLockTemplate)
-            .Where(r => r.TenantId == tenantId && r.IsActive && (r.ScheduledAtUtc == null || r.ScheduledAtUtc <= now))
+            .Where(r => r.TenantId == tenantId && r.IsActive)
             .ToListAsync(ct);
+
+        var activeRules = allActiveRules
+            .Where(r => r.ScheduledAtUtc == null || r.ScheduledAtUtc <= now)
+            .ToList();
+        var futureRules = allActiveRules
+            .Where(r => r.ScheduledAtUtc != null && r.ScheduledAtUtc > now)
+            .ToList();
 
         var rows = devices.Select(d =>
         {
             var dept = d.Asset?.Employee?.Department;
             var wpRule = ResolveWinningRule(activeRules, ConfigurationRuleType.Wallpaper, d.Id, dept?.Id);
             var slRule = ResolveWinningRule(activeRules, ConfigurationRuleType.ScreenLock, d.Id, dept?.Id);
+            var futureWpRule = wpRule == null ? ResolveWinningRule(futureRules, ConfigurationRuleType.Wallpaper, d.Id, dept?.Id) : null;
+            var futureSlRule = slRule == null ? ResolveWinningRule(futureRules, ConfigurationRuleType.ScreenLock, d.Id, dept?.Id) : null;
             statuses.TryGetValue(d.Id, out var st);
+
+            var isOnline = d.LastHeartbeatUtc.HasValue && (now - d.LastHeartbeatUtc.Value) < TimeSpan.FromMinutes(3);
+            var expectedWpHash = ComputeExpectedWallpaperHash(wpRule);
+            var appliedWpHash = st?.WallpaperVersionHash;
+            var isOverriddenByReset = wpRule?.IsResetRule == true || slRule?.IsResetRule == true;
+
+            var desktopStatus = st?.DesktopStatus ?? (wpRule != null ? WallpaperApplyStatus.Pending : WallpaperApplyStatus.NotConfigured);
+            var lockScreenStatus = st?.LockScreenStatus ?? (wpRule != null ? WallpaperApplyStatus.Pending : WallpaperApplyStatus.NotConfigured);
+            var screenLockStatus = st?.ScreenLockStatus ?? (slRule != null ? ScreenLockApplyStatus.Pending : ScreenLockApplyStatus.NotConfigured);
+
+            var isOutOfSync =
+                (wpRule != null && !wpRule.IsResetRule &&
+                 (!string.Equals(expectedWpHash, appliedWpHash, StringComparison.OrdinalIgnoreCase)
+                  || desktopStatus is WallpaperApplyStatus.Pending or WallpaperApplyStatus.Failed or WallpaperApplyStatus.Downloaded))
+                || (slRule != null && !slRule.IsResetRule &&
+                    screenLockStatus is ScreenLockApplyStatus.Pending or ScreenLockApplyStatus.Failed);
+
+            var desktopReason = BuildWallpaperReason(wpRule, futureWpRule, desktopStatus, st?.DesktopErrorMessage, st?.PolicyConflictDetected == true, st?.ConflictDetails, isOnline, expectedWpHash, appliedWpHash, st?.LastCheckedAtUtc);
+            var lockReason = BuildLockScreenReason(wpRule, futureWpRule, lockScreenStatus, st?.LockScreenErrorMessage, st?.PolicyConflictDetected == true, st?.ConflictDetails, isOnline, expectedWpHash, appliedWpHash, st?.LastCheckedAtUtc);
+            var slReason = BuildScreenLockReason(slRule, futureSlRule, screenLockStatus, st?.ScreenLockErrorMessage, st?.PolicyConflictDetected == true, st?.ConflictDetails, isOnline, st?.LastCheckedAtUtc);
 
             return new DevicePolicyStatusDto(
                 DeviceId: d.Id,
@@ -760,9 +845,9 @@ public class WallpaperModuleService : IWallpaperModuleService
                 ConfiguredInactivityTimeoutSecs: slRule?.IsResetRule == true ? 0 : slRule?.ScreenLockTemplate?.InactivityTimeoutSecs,
                 ConfiguredMonitorTimeoutAcMinutes: slRule?.IsResetRule == true ? null : slRule?.ScreenLockTemplate?.MonitorTimeoutAcMinutes,
                 ConfiguredMonitorTimeoutDcMinutes: slRule?.IsResetRule == true ? null : slRule?.ScreenLockTemplate?.MonitorTimeoutDcMinutes,
-                DesktopStatus: st?.DesktopStatus ?? (wpRule != null ? WallpaperApplyStatus.Pending : WallpaperApplyStatus.NotConfigured),
-                LockScreenStatus: st?.LockScreenStatus ?? (wpRule != null ? WallpaperApplyStatus.Pending : WallpaperApplyStatus.NotConfigured),
-                ScreenLockStatus: st?.ScreenLockStatus ?? (slRule != null ? ScreenLockApplyStatus.Pending : ScreenLockApplyStatus.NotConfigured),
+                DesktopStatus: desktopStatus,
+                LockScreenStatus: lockScreenStatus,
+                ScreenLockStatus: screenLockStatus,
                 DetectedOsEdition: st?.DetectedOsEdition,
                 AppliedInactivityTimeoutSecs: st?.AppliedInactivityTimeoutSecs,
                 AppliedMonitorTimeoutAcMinutes: st?.AppliedMonitorTimeoutAcMinutes,
@@ -774,7 +859,20 @@ public class WallpaperModuleService : IWallpaperModuleService
                 ConflictDetails: st?.ConflictDetails,
                 LastCheckedAtUtc: st?.LastCheckedAtUtc,
                 LastAppliedAtUtc: st?.LastAppliedAtUtc,
-                AttemptCount: st?.AttemptCount ?? 0
+                AttemptCount: st?.AttemptCount ?? 0,
+                IsOnline: isOnline,
+                OsBuild: d.OsBuild,
+                AgentVersion: d.AgentVersion,
+                LastHeartbeatUtc: d.LastHeartbeatUtc,
+                EffectiveRuleTargetType: wpRule?.TargetType ?? slRule?.TargetType,
+                ExpectedVersionHash: expectedWpHash,
+                AppliedVersionHash: appliedWpHash,
+                IsOutOfSync: isOutOfSync,
+                IsOverriddenByResetRule: isOverriddenByReset,
+                ScheduledAtUtc: futureWpRule?.ScheduledAtUtc ?? futureSlRule?.ScheduledAtUtc,
+                DesktopReason: desktopReason,
+                LockScreenReason: lockReason,
+                ScreenLockReason: slReason
             );
         }).ToList();
 
@@ -877,8 +975,9 @@ public class WallpaperModuleService : IWallpaperModuleService
             }
             else if (slRule.ScreenLockTemplate is { IsDeleted: false, IsActive: true } slTpl && slTpl.TenantId == device.TenantId)
             {
+                var slStamp = (slRule.UpdatedAtUtc ?? slRule.CreatedAtUtc).ToString("O");
                 var versionHash = ComputeSha256(
-                    $"{slTpl.Id}:{slTpl.InactivityTimeoutSecs}:{slTpl.MonitorTimeoutAcMinutes}:{slTpl.MonitorTimeoutDcMinutes}:{slRule.Id}");
+                    $"{slTpl.Id}:{slTpl.InactivityTimeoutSecs}:{slTpl.MonitorTimeoutAcMinutes}:{slTpl.MonitorTimeoutDcMinutes}:{slRule.Id}:{slStamp}");
 
                 slConfig = new AgentEffectiveScreenLockConfig(
                     RuleId: slRule.Id,
@@ -1226,4 +1325,128 @@ public class WallpaperModuleService : IWallpaperModuleService
         r.CreatedAtUtc,
         r.UpdatedAtUtc
     );
+
+    private static string? ComputeExpectedWallpaperHash(DeviceConfigurationRule? wpRule)
+    {
+        if (wpRule == null) return null;
+        if (wpRule.IsResetRule)
+            return ComputeSha256($"RESET:{wpRule.Id}:{wpRule.UpdatedAtUtc ?? wpRule.CreatedAtUtc:O}");
+        if (wpRule.WallpaperTemplate is not { IsDeleted: false, IsActive: true } tpl)
+            return null;
+
+        var lockHash = tpl.UseDesktopImageForLockScreen ? tpl.DesktopSha256Hash : tpl.LockScreenSha256Hash;
+        var tplStamp = (tpl.UpdatedAtUtc ?? tpl.CreatedAtUtc).ToString("O");
+        var ruleStamp = (wpRule.UpdatedAtUtc ?? wpRule.CreatedAtUtc).ToString("O");
+        return ComputeSha256(
+            $"{tpl.Id}:{tpl.WallpaperStyle}:{tpl.DesktopSha256Hash}:{tpl.UseDesktopImageForLockScreen}:{lockHash}:{tplStamp}:{wpRule.Id}:{ruleStamp}");
+    }
+
+    private static string? BuildWallpaperReason(
+        DeviceConfigurationRule? wpRule,
+        DeviceConfigurationRule? futureWpRule,
+        WallpaperApplyStatus status,
+        string? errorMsg,
+        bool conflictDetected,
+        string? conflictDetails,
+        bool isOnline,
+        string? expectedHash,
+        string? appliedHash,
+        DateTime? lastCheckedAtUtc)
+    {
+        if (wpRule?.IsResetRule == true)
+            return "Overridden – Reset rule is active on this device";
+        if (status == WallpaperApplyStatus.Applied && string.Equals(expectedHash, appliedHash, StringComparison.OrdinalIgnoreCase))
+            return null;
+        if (conflictDetected && status == WallpaperApplyStatus.ConflictDetected)
+            return errorMsg ?? conflictDetails ?? "ConflictDetected – Locked by external policy key";
+        if (status == WallpaperApplyStatus.Failed)
+            return errorMsg ?? "Failed – Agent reported an error";
+        if (wpRule != null && !string.Equals(expectedHash, appliedHash, StringComparison.OrdinalIgnoreCase))
+        {
+            if (!string.IsNullOrWhiteSpace(errorMsg) && status == WallpaperApplyStatus.Pending)
+                return errorMsg;
+            if (!isOnline)
+                return "Offline – Waiting for device to come online and sync";
+            return lastCheckedAtUtc == null
+                ? "Pending – Waiting for first agent check-in"
+                : "Pending – Rule updated; waiting for next agent poll";
+        }
+        if (wpRule == null && futureWpRule != null)
+            return $"Scheduled – Due at {futureWpRule.ScheduledAtUtc:yyyy-MM-dd HH:mm} UTC";
+        if (wpRule == null)
+            return "Not configured";
+        return errorMsg;
+    }
+
+    private static string? BuildLockScreenReason(
+        DeviceConfigurationRule? wpRule,
+        DeviceConfigurationRule? futureWpRule,
+        WallpaperApplyStatus status,
+        string? errorMsg,
+        bool conflictDetected,
+        string? conflictDetails,
+        bool isOnline,
+        string? expectedHash,
+        string? appliedHash,
+        DateTime? lastCheckedAtUtc)
+    {
+        if (wpRule?.IsResetRule == true)
+            return "Overridden – Reset rule is active on this device";
+        if (status == WallpaperApplyStatus.Applied && string.Equals(expectedHash, appliedHash, StringComparison.OrdinalIgnoreCase))
+            return errorMsg; // e.g. user-level note on Pro/Home
+        if (status == WallpaperApplyStatus.Unsupported)
+            return errorMsg ?? "Unsupported – Lock screen policy lock requires Enterprise/Education";
+        if (conflictDetected && status == WallpaperApplyStatus.ConflictDetected)
+            return errorMsg ?? conflictDetails ?? "ConflictDetected – Locked by external policy key";
+        if (status == WallpaperApplyStatus.Failed)
+            return errorMsg ?? "Failed – Lock screen apply error";
+        if (wpRule != null && wpRule.WallpaperTemplate is { UseDesktopImageForLockScreen: false, LockScreenStoragePath: null })
+            return "Not configured on template";
+        if (wpRule != null && !string.Equals(expectedHash, appliedHash, StringComparison.OrdinalIgnoreCase))
+        {
+            if (!isOnline)
+                return "Offline – Waiting for device to come online and sync";
+            return lastCheckedAtUtc == null
+                ? "Pending – Waiting for first agent check-in"
+                : "Pending – Waiting for next agent poll";
+        }
+        if (wpRule == null && futureWpRule != null)
+            return $"Scheduled – Due at {futureWpRule.ScheduledAtUtc:yyyy-MM-dd HH:mm} UTC";
+        return errorMsg;
+    }
+
+    private static string? BuildScreenLockReason(
+        DeviceConfigurationRule? slRule,
+        DeviceConfigurationRule? futureSlRule,
+        ScreenLockApplyStatus status,
+        string? errorMsg,
+        bool conflictDetected,
+        string? conflictDetails,
+        bool isOnline,
+        DateTime? lastCheckedAtUtc)
+    {
+        if (slRule?.IsResetRule == true)
+            return "Overridden – Reset rule is active on this device";
+        if (status == ScreenLockApplyStatus.Applied)
+            return null;
+        if (conflictDetected && status == ScreenLockApplyStatus.ConflictDetected)
+            return errorMsg ?? conflictDetails ?? "ConflictDetected – Locked by external policy key";
+        if (status == ScreenLockApplyStatus.Failed)
+            return errorMsg ?? "Failed – Screen lock policy error";
+        if (slRule != null && status == ScreenLockApplyStatus.Pending)
+        {
+            if (!string.IsNullOrWhiteSpace(errorMsg))
+                return errorMsg;
+            if (!isOnline)
+                return "Offline – Waiting for device to come online and sync";
+            return lastCheckedAtUtc == null
+                ? "Pending – Waiting for first agent check-in"
+                : "Pending – Waiting for next agent poll";
+        }
+        if (slRule == null && futureSlRule != null)
+            return $"Scheduled – Due at {futureSlRule.ScheduledAtUtc:yyyy-MM-dd HH:mm} UTC";
+        if (slRule == null)
+            return "Not configured";
+        return errorMsg;
+    }
 }

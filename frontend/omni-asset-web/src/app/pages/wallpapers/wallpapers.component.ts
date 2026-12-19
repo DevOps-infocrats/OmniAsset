@@ -341,7 +341,34 @@ import {
           </div>
         </div>
 
-        <!-- Device Status Table -->
+        <!-- Device Push Status & Diagnostics -->
+        <div class="summary-counters mb-3">
+          <div class="card counter-card">
+            <div class="small-copy text-muted">Total Devices</div>
+            <div class="summary-val">{{ statusCounts().total }}</div>
+          </div>
+          <div class="card counter-card">
+            <div class="small-copy text-muted">Applied</div>
+            <div class="summary-val text-success">{{ statusCounts().applied }}</div>
+          </div>
+          <div class="card counter-card">
+            <div class="small-copy text-muted">Pending / Waiting</div>
+            <div class="summary-val text-warning">{{ statusCounts().pending }}</div>
+          </div>
+          <div class="card counter-card">
+            <div class="small-copy text-muted">Failed</div>
+            <div class="summary-val text-danger">{{ statusCounts().failed }}</div>
+          </div>
+          <div class="card counter-card">
+            <div class="small-copy text-muted">Conflict / Unsupported</div>
+            <div class="summary-val text-warning">{{ statusCounts().conflictOrUnsupported }}</div>
+          </div>
+          <div class="card counter-card">
+            <div class="small-copy text-muted">Out of Sync</div>
+            <div class="summary-val text-danger">{{ statusCounts().outOfSync }}</div>
+          </div>
+        </div>
+
         <div class="card mb-3 filter-bar">
           <input type="text" [(ngModel)]="statusSearch" (ngModelChange)="loadStatuses()" placeholder="Search device hostname or OS..." class="search-input" />
           <select [(ngModel)]="statusDepartmentId" (ngModelChange)="loadStatuses()" class="filter-select">
@@ -350,6 +377,17 @@ import {
               <option [ngValue]="dept.id">{{ dept.name }}</option>
             }
           </select>
+          <select [ngModel]="statusFilter()" (ngModelChange)="statusFilter.set($event)" class="filter-select">
+            <option value="all">All Statuses</option>
+            <option value="applied">Applied</option>
+            <option value="pending">Pending</option>
+            <option value="failed">Failed</option>
+            <option value="conflict">Conflict</option>
+            <option value="unsupported">Unsupported</option>
+            <option value="outOfSync">Out of Sync</option>
+            <option value="offline">Offline</option>
+          </select>
+          <button type="button" class="btn btn-secondary btn-sm" (click)="loadStatuses()">Refresh</button>
         </div>
 
         <div class="card">
@@ -358,66 +396,89 @@ import {
               <thead>
                 <tr>
                   <th>Device</th>
-                  <th>Department</th>
-                  <th>OS Edition</th>
-                  <th>Effective Wallpaper</th>
-                  <th>Effective Screen Lock</th>
+                  <th>Assigned Rule / Template</th>
                   <th>Desktop</th>
                   <th>Lock Screen</th>
                   <th>Screen Lock Time</th>
-                  <th>Last Applied</th>
-                  @if (canEdit()) {
-                    <th>Actions</th>
-                  }
+                  <th>Last Checked / Applied</th>
+                  <th>Reason / Error</th>
+                  <th>Actions</th>
                 </tr>
               </thead>
               <tbody>
-                @for (d of deviceStatuses(); track d.deviceId) {
+                @for (d of filteredDeviceStatuses(); track d.deviceId) {
                   <tr>
                     <td>
-                      <strong>{{ d.hostname }}</strong>
-                      @if (d.policyConflictDetected) {
-                        <br />
-                        <span class="badge badge-warning" [title]="d.conflictDetails || 'GPO/MDM conflict detected'">GPO Conflict</span>
+                      <div class="device-cell">
+                        <span class="status-dot" [class.dot-online]="d.isOnline" [title]="d.isOnline ? 'Online' : 'Offline'"></span>
+                        <div>
+                          <strong>{{ d.hostname }}</strong>
+                          <div class="small-copy text-muted">{{ d.detectedOsEdition || d.operatingSystem }}</div>
+                          @if (d.departmentName) {
+                            <div class="small-copy text-muted">{{ d.departmentName }}</div>
+                          }
+                        </div>
+                      </div>
+                    </td>
+                    <td>
+                      <div>{{ d.effectiveWallpaperTemplateName || 'None' }}</div>
+                      @if (d.effectiveRuleTargetType) {
+                        <span class="badge badge-neutral">{{ getTargetTierLabel(d.effectiveRuleTargetType) }}</span>
+                      }
+                      @if (d.isOverriddenByResetRule) {
+                        <span class="badge badge-warning">Reset Override</span>
+                      }
+                      @if (d.effectiveScreenLockTemplateName) {
+                        <div class="small-copy text-muted">Lock: {{ d.effectiveScreenLockTemplateName }}</div>
                       }
                     </td>
-                    <td>{{ d.departmentName || '—' }}</td>
-                    <td>{{ d.detectedOsEdition || d.operatingSystem }}</td>
-                    <td>{{ d.effectiveWallpaperTemplateName || 'None' }}</td>
-                    <td>{{ d.effectiveScreenLockTemplateName || 'None' }}</td>
                     <td>
-                      <span class="badge" [ngClass]="getWallpaperBadgeClass(d.desktopStatus)" [title]="d.desktopErrorMessage || ''">
+                      <span class="badge" [ngClass]="getWallpaperBadgeClass(d.desktopStatus)" [title]="d.desktopReason || d.desktopErrorMessage || ''">
                         {{ getWallpaperStatusLabel(d.desktopStatus) }}
                       </span>
                     </td>
                     <td>
-                      <span class="badge" [ngClass]="getWallpaperBadgeClass(d.lockScreenStatus)" [title]="d.lockScreenErrorMessage || ''">
+                      <span class="badge" [ngClass]="getWallpaperBadgeClass(d.lockScreenStatus)" [title]="d.lockScreenReason || d.lockScreenErrorMessage || ''">
                         {{ getWallpaperStatusLabel(d.lockScreenStatus) }}
                       </span>
                     </td>
                     <td>
-                      <span class="badge" [ngClass]="getScreenLockBadgeClass(d.screenLockStatus)" [title]="d.screenLockErrorMessage || ''">
+                      <span class="badge" [ngClass]="getScreenLockBadgeClass(d.screenLockStatus)" [title]="d.screenLockReason || d.screenLockErrorMessage || ''">
                         {{ getScreenLockStatusLabel(d.screenLockStatus) }}
                       </span>
                     </td>
                     <td>
                       @if (d.lastAppliedAtUtc) {
-                        {{ d.lastAppliedAtUtc | date:'short' }}
-                      } @else if (d.lastCheckedAtUtc) {
+                        <div>{{ d.lastAppliedAtUtc | date:'short' }}</div>
+                      }
+                      @if (d.lastCheckedAtUtc) {
                         <small class="text-muted">Checked {{ d.lastCheckedAtUtc | date:'shortTime' }}</small>
-                      } @else {
-                        <span class="text-muted">Pending sync</span>
+                      } @else if (!d.lastAppliedAtUtc) {
+                        <span class="text-muted">Never checked in</span>
                       }
                     </td>
-                    @if (canEdit()) {
-                      <td>
+                    <td class="reason-cell">
+                      @if (getPrimaryDiagnosticReason(d); as reason) {
+                        <span class="small-copy" [class.text-danger]="d.desktopStatus === 4 || d.lockScreenStatus === 4 || d.screenLockStatus === 3" [class.text-warning]="d.policyConflictDetected || d.isOverriddenByResetRule">
+                          {{ reason }}
+                        </span>
+                      } @else {
+                        <span class="badge badge-success">Synced</span>
+                      }
+                    </td>
+                    <td class="action-buttons">
+                      <button type="button" class="btn btn-secondary btn-sm" (click)="detailTarget.set(d)">View Details</button>
+                      @if (canEdit()) {
+                        <button type="button" class="btn btn-primary btn-sm" [disabled]="repushingDeviceId() === d.deviceId" (click)="repushDevice(d)">
+                          {{ repushingDeviceId() === d.deviceId ? 'Pushing...' : 'Re-push' }}
+                        </button>
                         <button type="button" class="btn btn-secondary btn-sm" (click)="openResetModal(d)">Reset</button>
-                      </td>
-                    }
+                      }
+                    </td>
                   </tr>
                 } @empty {
                   <tr>
-                    <td colspan="10" class="text-center text-muted py-4">No enrolled Windows devices found.</td>
+                    <td colspan="8" class="text-center text-muted py-4">No matching enrolled Windows devices found.</td>
                   </tr>
                 }
               </tbody>
@@ -584,6 +645,74 @@ import {
           </div>
         </div>
       }
+
+      <!-- PUSH DIAGNOSTICS DETAILS MODAL -->
+      @if (detailTarget(); as dt) {
+        <div class="modal-backdrop" (click)="detailTarget.set(null)">
+          <div class="modal-card modal-wide" (click)="$event.stopPropagation()">
+            <div class="d-flex justify-content-between align-items-center mb-2">
+              <h3 class="section-title">Delivery Diagnostics — {{ dt.hostname }}</h3>
+              <span class="badge" [class.badge-success]="dt.isOnline" [class.badge-neutral]="!dt.isOnline">
+                {{ dt.isOnline ? 'Online' : 'Offline' }}
+              </span>
+            </div>
+
+            @if (dt.isOverriddenByResetRule) {
+              <div class="alert-banner alert-error mb-3">
+                <span><strong>Reset Override Active:</strong> An active Reset rule on this device is blocking global/department templates.</span>
+              </div>
+            }
+
+            <div class="diag-grid mb-3">
+              <div class="diag-box">
+                <div class="small-copy text-muted">Expected Policy</div>
+                <div><strong>Wallpaper:</strong> {{ dt.effectiveWallpaperTemplateName || 'None' }}</div>
+                <div><strong>Rule Tier:</strong> {{ dt.effectiveRuleTargetType ? getTargetTierLabel(dt.effectiveRuleTargetType) : 'None' }}</div>
+                <div><strong>Expected Hash:</strong> <code>{{ dt.expectedVersionHash ? (dt.expectedVersionHash.slice(0, 12) + '...') : '—' }}</code></div>
+                <div><strong>Screen Lock:</strong> {{ dt.effectiveScreenLockTemplateName || 'None' }}</div>
+              </div>
+              <div class="diag-box">
+                <div class="small-copy text-muted">Device Applied State</div>
+                <div><strong>OS Edition:</strong> {{ dt.detectedOsEdition || dt.operatingSystem }}</div>
+                <div><strong>Applied Hash:</strong> <code>{{ dt.appliedVersionHash ? (dt.appliedVersionHash.slice(0, 12) + '...') : 'None' }}</code></div>
+                <div><strong>Attempts:</strong> {{ dt.attemptCount }}</div>
+                <div><strong>Last Checked:</strong> {{ dt.lastCheckedAtUtc ? (dt.lastCheckedAtUtc | date:'medium') : 'Never' }}</div>
+                <div><strong>Last Applied:</strong> {{ dt.lastAppliedAtUtc ? (dt.lastAppliedAtUtc | date:'medium') : 'Never' }}</div>
+              </div>
+            </div>
+
+            <div class="diag-reasons">
+              <div class="diag-row">
+                <strong>Desktop Wallpaper ({{ getWallpaperStatusLabel(dt.desktopStatus) }}):</strong>
+                <span>{{ dt.desktopReason || dt.desktopErrorMessage || 'Applied cleanly' }}</span>
+              </div>
+              <div class="diag-row">
+                <strong>Lock Screen ({{ getWallpaperStatusLabel(dt.lockScreenStatus) }}):</strong>
+                <span>{{ dt.lockScreenReason || dt.lockScreenErrorMessage || 'Applied cleanly' }}</span>
+              </div>
+              <div class="diag-row">
+                <strong>Screen Lock Time ({{ getScreenLockStatusLabel(dt.screenLockStatus) }}):</strong>
+                <span>{{ dt.screenLockReason || dt.screenLockErrorMessage || 'Applied cleanly' }}</span>
+              </div>
+              @if (dt.policyConflictDetected || dt.conflictDetails) {
+                <div class="diag-row text-danger">
+                  <strong>Policy Conflict:</strong>
+                  <span>{{ dt.conflictDetails || 'External GPO/MDM policy lock detected' }}</span>
+                </div>
+              }
+            </div>
+
+            <div class="card-actions mt-3">
+              @if (canEdit()) {
+                <button type="button" class="btn btn-primary" [disabled]="repushingDeviceId() === dt.deviceId" (click)="repushDevice(dt)">
+                  {{ repushingDeviceId() === dt.deviceId ? 'Pushing...' : 'Re-push Policy' }}
+                </button>
+              }
+              <button type="button" class="btn btn-secondary" (click)="detailTarget.set(null)">Close</button>
+            </div>
+          </div>
+        </div>
+      }
     </div>
   `,
   styles: [`
@@ -625,6 +754,20 @@ import {
     .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 0.85rem; }
     .form-grid-single { display: grid; grid-template-columns: 1fr; gap: 0.85rem; }
     .full-span { grid-column: 1 / -1; }
+    .summary-counters { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 0.75rem; }
+    .counter-card { padding: 0.75rem 0.9rem; }
+    .text-success { color: var(--success); }
+    .text-warning { color: #b45309; }
+    .text-danger { color: var(--danger); }
+    .device-cell { display: flex; align-items: flex-start; gap: 0.5rem; }
+    .status-dot { width: 9px; height: 9px; border-radius: 50%; margin-top: 0.35rem; flex-shrink: 0; background: #9ca3af; }
+    .status-dot.dot-online { background: #16a34a; }
+    .reason-cell { max-width: 240px; }
+    .modal-wide { max-width: 720px; width: 95%; }
+    .diag-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 0.85rem; }
+    .diag-box { padding: 0.75rem; border: 1px solid var(--border); border-radius: 8px; background: #f8fafc; font-size: 0.85rem; line-height: 1.5; }
+    .diag-reasons { display: flex; flex-direction: column; gap: 0.45rem; font-size: 0.85rem; }
+    .diag-row { padding: 0.5rem 0.75rem; border-radius: 6px; background: #f8fafc; border: 1px solid var(--border); }
 
     .toggle-row { display: flex; flex-wrap: wrap; align-items: center; gap: 1.25rem; }
     .checkbox-label { display: inline-flex; align-items: center; gap: 0.5rem; font-size: 0.85rem; cursor: pointer; }
@@ -674,6 +817,36 @@ export class WallpapersComponent implements OnInit, OnDestroy {
   editingWallpaper = signal<WallpaperTemplateDto | null>(null);
   editingScreenLock = signal<ScreenLockTemplateDto | null>(null);
   resetTarget = signal<DevicePolicyStatusDto | null>(null);
+  detailTarget = signal<DevicePolicyStatusDto | null>(null);
+  statusFilter = signal<string>('all');
+  repushingDeviceId = signal<string | null>(null);
+
+  statusCounts = computed(() => {
+    const rows = this.deviceStatuses();
+    return {
+      total: rows.length,
+      applied: rows.filter(d => d.desktopStatus === 3 && !d.isOutOfSync).length,
+      pending: rows.filter(d => d.desktopStatus === 1 || d.desktopStatus === 2 || d.screenLockStatus === 1).length,
+      failed: rows.filter(d => d.desktopStatus === 4 || d.lockScreenStatus === 4 || d.screenLockStatus === 3).length,
+      conflictOrUnsupported: rows.filter(d => d.policyConflictDetected || d.desktopStatus === 6 || d.lockScreenStatus === 5 || d.lockScreenStatus === 6 || d.screenLockStatus === 4).length,
+      outOfSync: rows.filter(d => d.isOutOfSync).length
+    };
+  });
+
+  filteredDeviceStatuses = computed(() => {
+    const filter = this.statusFilter();
+    const rows = this.deviceStatuses();
+    switch (filter) {
+      case 'applied': return rows.filter(d => d.desktopStatus === 3 && !d.isOutOfSync);
+      case 'pending': return rows.filter(d => d.desktopStatus === 1 || d.desktopStatus === 2 || d.screenLockStatus === 1);
+      case 'failed': return rows.filter(d => d.desktopStatus === 4 || d.lockScreenStatus === 4 || d.screenLockStatus === 3);
+      case 'conflict': return rows.filter(d => d.policyConflictDetected || d.desktopStatus === 6 || d.lockScreenStatus === 6 || d.screenLockStatus === 4);
+      case 'unsupported': return rows.filter(d => d.desktopStatus === 5 || d.lockScreenStatus === 5);
+      case 'outOfSync': return rows.filter(d => d.isOutOfSync);
+      case 'offline': return rows.filter(d => !d.isOnline);
+      default: return rows;
+    }
+  });
 
   canEdit = computed(() => {
     const role = this.auth.activeTenant()?.role;
@@ -1085,6 +1258,34 @@ export class WallpapersComponent implements OnInit, OnDestroy {
       },
       error: err => this.showError(err?.error?.message || 'Failed to queue reset.')
     });
+  }
+
+  repushDevice(device: DevicePolicyStatusDto): void {
+    this.repushingDeviceId.set(device.deviceId);
+    this.wallpaperService.repushDevice(device.deviceId).subscribe({
+      next: () => {
+        this.repushingDeviceId.set(null);
+        this.detailTarget.set(null);
+        this.showSuccess(`Re-push queued for ${device.hostname}. It will apply on next check-in.`);
+        this.loadStatuses();
+      },
+      error: err => {
+        this.repushingDeviceId.set(null);
+        this.showError(err?.error?.message || 'Failed to queue re-push.');
+      }
+    });
+  }
+
+  getTargetTierLabel(tier: number): string {
+    return ({ 1: 'All Devices', 2: 'Department', 3: 'Device Override' } as Record<number, string>)[tier] || 'Rule';
+  }
+
+  getPrimaryDiagnosticReason(d: DevicePolicyStatusDto): string | null {
+    if (d.policyConflictDetected && d.conflictDetails) return d.conflictDetails;
+    if (d.desktopReason) return d.desktopReason;
+    if (d.lockScreenReason && d.lockScreenStatus !== 3) return d.lockScreenReason;
+    if (d.screenLockReason) return d.screenLockReason;
+    return null;
   }
 
   getStyleLabel(style: WallpaperStyleValue): string {

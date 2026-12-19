@@ -633,6 +633,19 @@ export interface DevicePolicyStatusDto {
   lastCheckedAtUtc?: string | null;
   lastAppliedAtUtc?: string | null;
   attemptCount: number;
+  isOnline?: boolean;
+  osBuild?: string | null;
+  agentVersion?: string | null;
+  lastHeartbeatUtc?: string | null;
+  effectiveRuleTargetType?: ConfigurationTargetTypeValue | null;
+  expectedVersionHash?: string | null;
+  appliedVersionHash?: string | null;
+  isOutOfSync?: boolean;
+  isOverriddenByResetRule?: boolean;
+  scheduledAtUtc?: string | null;
+  desktopReason?: string | null;
+  lockScreenReason?: string | null;
+  screenLockReason?: string | null;
 }
 
 export interface PagedDevicePolicyStatusResult {

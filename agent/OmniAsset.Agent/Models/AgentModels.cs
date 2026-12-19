@@ -181,7 +181,12 @@ public record ActiveWallpaperState(
     string? DesktopSha256,
     WallpaperStyleOption WallpaperStyle,
     bool ResetDesktop,
-    DateTime UpdatedAtUtc
+    DateTime UpdatedAtUtc,
+    string? LockScreenImagePath = null,
+    string? LockScreenSha256 = null,
+    bool UseDesktopImageForLockScreen = false,
+    bool ResetLockScreen = false,
+    bool ApplyLockScreenInUserSession = false
 );
 
 public record BaselineSystemPolicyState(
