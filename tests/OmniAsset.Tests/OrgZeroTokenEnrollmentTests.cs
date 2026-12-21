@@ -222,6 +222,11 @@ public class OrgZeroTokenEnrollmentTests
         var res5 = DeviceEnrollmentController.ResolvePackagingServerUrl(staleLocalCfg, "https", "itam.company.com", isDevelopment: false, out var lb5, () => "192.168.1.50");
         res5.Should().Be("https://itam.company.com");
         lb5.Should().BeFalse();
+
+        // 6. Production upgrades non-loopback http:// domain to https:// when X-Forwarded-Proto was not forwarded
+        var res6 = DeviceEnrollmentController.ResolvePackagingServerUrl(emptyCfg, "http", "omniasset.ilync.in", isDevelopment: false, out var lb6, () => "192.168.0.49");
+        res6.Should().Be("https://omniasset.ilync.in");
+        lb6.Should().BeFalse();
     }
 
     private sealed class FakeWebHostEnvironment(string root) : IHostEnvironment
@@ -311,6 +316,36 @@ public class OrgZeroTokenEnrollmentTests
             var failResult = await controller.DownloadAgentZip(CancellationToken.None) as ObjectResult;
             failResult.Should().NotBeNull();
             failResult!.StatusCode.Should().Be(StatusCodes.Status500InternalServerError);
+
+            // Restore script and verify X-Forwarded-Proto: https without PublicServerUrl produces https://omniasset.ilync.in
+            await File.WriteAllTextAsync(Path.Combine(scriptsDir, "install-agent.ps1"), "Write-Host 'ok'");
+            var proxyCfg = new ConfigurationBuilder()
+                .AddInMemoryCollection(new Dictionary<string, string?>
+                {
+                    ["AgentArtifacts:Directory"] = publishDir,
+                    ["AgentArtifacts:ScriptsDirectory"] = scriptsDir
+                })
+                .Build();
+            var proxyController = new DeviceEnrollmentController(
+                monitoringSvc,
+                orgSvc,
+                new FakeWebHostEnvironment(tempRoot),
+                proxyCfg,
+                NullLogger<DeviceEnrollmentController>.Instance);
+            var proxyHttp = new DefaultHttpContext();
+            proxyHttp.Request.Scheme = "http";
+            proxyHttp.Request.Host = new HostString("omniasset.ilync.in");
+            proxyHttp.Request.Headers["X-Forwarded-Proto"] = "https";
+            proxyController.ControllerContext = new ControllerContext { HttpContext = proxyHttp };
+
+            var proxyZip = await proxyController.DownloadAgentZip(CancellationToken.None) as FileStreamResult;
+            proxyZip.Should().NotBeNull();
+            using var proxyArchive = new ZipArchive(proxyZip!.FileStream, ZipArchiveMode.Read);
+            using var proxyReader = new StreamReader(proxyArchive.GetEntry("appsettings.json")!.Open());
+            var proxyJson = await proxyReader.ReadToEndAsync();
+            proxyJson.Should().Contain("https://omniasset.ilync.in");
+            proxyJson.Should().Contain("\"AllowInsecureHttpInDev\": false");
+            proxyJson.Should().NotContain("192.168.0.49");
         }
         finally
         {

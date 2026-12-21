@@ -136,6 +136,40 @@ if (-not [string]::IsNullOrWhiteSpace($ServerUrl) -and -not [string]::IsNullOrWh
 
         if ($Cfg.AutoEnroll -and -not [string]::IsNullOrWhiteSpace($Cfg.OrgEnrollmentKey) -and -not [string]::IsNullOrWhiteSpace($Cfg.ServerUrl)) {
             $targetUrl = [string]$Cfg.ServerUrl
+            $targetUri = $null
+            try { $targetUri = [System.Uri]$targetUrl } catch {}
+            $isLoopbackHost = $targetUri -and ($targetUri.Host -in @('localhost', '127.0.0.1', '::1'))
+            $allowInsecure = [bool]$Cfg.AllowInsecureHttpInDev
+
+            if ($targetUri -and $targetUri.Scheme -eq 'http' -and -not $isLoopbackHost -and -not $allowInsecure) {
+                $httpsCandidate = "https://$($targetUri.Host)$(if (-not $targetUri.IsDefaultPort) { ":$($targetUri.Port)" })"
+                Write-Warning "ServerUrl '$targetUrl' uses HTTP, but HTTPS is required in production. Checking '$httpsCandidate'..."
+                $httpsProbe = Test-ServerTcpReachable -Url $httpsCandidate
+                if ($httpsProbe.Ok) {
+                    $targetUrl = $httpsCandidate
+                    $Cfg.ServerUrl = $httpsCandidate
+                    $Cfg | Add-Member -NotePropertyName "AllowInsecureHttpInDev" -NotePropertyValue $false -Force
+                    $Cfg | ConvertTo-Json -Depth 5 | Set-Content -Path $AppSettingsPath -Encoding UTF8
+                    Write-Host "Updated appsettings.json ServerUrl to '$httpsCandidate'."
+                } elseif (-not $NonInteractive) {
+                    $overrideHttps = Read-Host "Enter reachable HTTPS OmniAsset Server URL (e.g. $httpsCandidate) or press Enter to abort"
+                    if ([string]::IsNullOrWhiteSpace($overrideHttps)) {
+                        Write-Error "Installation aborted because HTTPS ServerUrl is required."
+                        exit 1
+                    }
+                    $overrideHttps = $overrideHttps.Trim().TrimEnd('/')
+                    $probeHttps = Test-ServerTcpReachable -Url $overrideHttps
+                    if (-not $probeHttps.Ok) {
+                        Write-Error "Entered Server URL '$overrideHttps' is unreachable. Aborting installation."
+                        exit 1
+                    }
+                    $targetUrl = $overrideHttps
+                    $Cfg.ServerUrl = $overrideHttps
+                    $Cfg | Add-Member -NotePropertyName "AllowInsecureHttpInDev" -NotePropertyValue $false -Force
+                    $Cfg | ConvertTo-Json -Depth 5 | Set-Content -Path $AppSettingsPath -Encoding UTF8
+                }
+            }
+
             $probe = Test-ServerTcpReachable -Url $targetUrl
             if (-not $probe.Ok) {
                 $detail = if ($probe.Error) { " - $($probe.Error)" } else { "" }

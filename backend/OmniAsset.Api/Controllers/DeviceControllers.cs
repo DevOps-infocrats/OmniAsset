@@ -171,9 +171,13 @@ public class DeviceEnrollmentController : ControllerBase
 
         var orgKey = await _orgEnrollmentService.EnsureAndGetOrgKeyForPackagingAsync(ct);
 
+        var effectiveScheme = Request.Headers["X-Forwarded-Proto"].FirstOrDefault()?.Split(',').FirstOrDefault()?.Trim();
+        if (string.IsNullOrWhiteSpace(effectiveScheme))
+            effectiveScheme = Request.Scheme;
+
         var serverOrigin = ResolvePackagingServerUrl(
             _configuration,
-            Request.Scheme,
+            effectiveScheme,
             Request.Host.Value,
             _env.IsDevelopment(),
             out var isLoopback);
@@ -336,6 +340,8 @@ public class DeviceEnrollmentController : ControllerBase
         out bool isLoopback,
         Func<string?>? lanIpResolver = null)
     {
+        var allowInsecureHttpConfig = configuration.GetValue("AgentPackaging:AllowInsecureHttpInDev", false);
+
         var configured = configuration["AgentPackaging:PublicServerUrl"]?.Trim();
         if (!string.IsNullOrWhiteSpace(configured) && Uri.TryCreate(configured, UriKind.Absolute, out var cfgUri))
         {
@@ -343,6 +349,12 @@ public class DeviceEnrollmentController : ControllerBase
             if (isDevelopment || !cfgIsLoopback)
             {
                 isLoopback = cfgIsLoopback;
+                if (!isDevelopment && !cfgIsLoopback && !allowInsecureHttpConfig &&
+                    cfgUri.Scheme.Equals("http", StringComparison.OrdinalIgnoreCase))
+                {
+                    var httpsBuilder = new UriBuilder(cfgUri) { Scheme = "https", Port = cfgUri.IsDefaultPort ? 443 : cfgUri.Port };
+                    return httpsBuilder.Uri.GetLeftPart(UriPartial.Authority).TrimEnd('/');
+                }
                 return configured.TrimEnd('/');
             }
         }
@@ -353,6 +365,12 @@ public class DeviceEnrollmentController : ControllerBase
             if (!IsLoopbackHost(reqUri.Host))
             {
                 isLoopback = false;
+                if (!isDevelopment && !allowInsecureHttpConfig &&
+                    reqUri.Scheme.Equals("http", StringComparison.OrdinalIgnoreCase))
+                {
+                    var httpsBuilder = new UriBuilder(reqUri) { Scheme = "https", Port = reqUri.IsDefaultPort ? 443 : reqUri.Port };
+                    return httpsBuilder.Uri.GetLeftPart(UriPartial.Authority).TrimEnd('/');
+                }
                 return fallbackOrigin.TrimEnd('/');
             }
 
