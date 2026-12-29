@@ -36,6 +36,11 @@ internal static class Program
             return HandleReadLocationAsync(userDir).GetAwaiter().GetResult();
         }
 
+        if (args.Any(a => a.Equals("--inactivity-lock", StringComparison.OrdinalIgnoreCase)))
+        {
+            return HandleInactivityLockOverlay(args);
+        }
+
         var logPath = Path.Combine(userDir, "wallpaper-helper.log");
         var resultPath = Path.Combine(userDir, "wallpaper-result.json");
         var sessionId = Process.GetCurrentProcess().SessionId;
@@ -445,5 +450,154 @@ internal static class Program
             File.Move(temp, path, overwrite: true);
         }
         catch { /* ignore write errors */ }
+    }
+
+    [STAThread]
+    private static int HandleInactivityLockOverlay(string[] args)
+    {
+        string GetArg(string flag, string fallback)
+        {
+            for (int i = 0; i < args.Length - 1; i++)
+                if (args[i].Equals(flag, StringComparison.OrdinalIgnoreCase))
+                    return args[i + 1];
+            return fallback;
+        }
+
+        var hostname = GetArg("--hostname", Environment.MachineName);
+        var reason = GetArg("--reason", "Device exceeded offline inactivity policy.");
+
+        System.Windows.Forms.Application.EnableVisualStyles();
+        System.Windows.Forms.Application.SetCompatibleTextRenderingDefault(false);
+
+        var form = new System.Windows.Forms.Form
+        {
+            Text = "OmniAsset Security Lock",
+            FormBorderStyle = System.Windows.Forms.FormBorderStyle.None,
+            WindowState = System.Windows.Forms.FormWindowState.Maximized,
+            TopMost = true,
+            BackColor = System.Drawing.Color.FromArgb(15, 23, 42),
+            ForeColor = System.Drawing.Color.White,
+            ShowInTaskbar = false
+        };
+
+        form.FormClosing += (s, e) =>
+        {
+            if (form.Tag?.ToString() != "UNLOCKED")
+                e.Cancel = true;
+        };
+
+        var panel = new System.Windows.Forms.Panel
+        {
+            Width = 520,
+            Height = 320,
+            BackColor = System.Drawing.Color.FromArgb(30, 41, 59)
+        };
+
+        var title = new System.Windows.Forms.Label
+        {
+            Text = $"Device Locked — {hostname}",
+            Font = new System.Drawing.Font("Segoe UI", 16, System.Drawing.FontStyle.Bold),
+            ForeColor = System.Drawing.Color.White,
+            AutoSize = false,
+            Width = 460,
+            Height = 36,
+            Left = 30,
+            Top = 28
+        };
+
+        var reasonLbl = new System.Windows.Forms.Label
+        {
+            Text = reason + "\r\nContact your IT administrator for an offline unlock key.",
+            Font = new System.Drawing.Font("Segoe UI", 10),
+            ForeColor = System.Drawing.Color.FromArgb(203, 213, 225),
+            AutoSize = false,
+            Width = 460,
+            Height = 60,
+            Left = 30,
+            Top = 74
+        };
+
+        var keyBox = new System.Windows.Forms.TextBox
+        {
+            PlaceholderText = "XXXX-XXXX-XXXX-XXXX",
+            Font = new System.Drawing.Font("Consolas", 14, System.Drawing.FontStyle.Bold),
+            Width = 460,
+            Left = 30,
+            Top = 150
+        };
+
+        var errLbl = new System.Windows.Forms.Label
+        {
+            Text = "",
+            Font = new System.Drawing.Font("Segoe UI", 9.5f),
+            ForeColor = System.Drawing.Color.FromArgb(248, 113, 113),
+            AutoSize = false,
+            Width = 460,
+            Height = 26,
+            Left = 30,
+            Top = 194
+        };
+
+        var unlockBtn = new System.Windows.Forms.Button
+        {
+            Text = "Unlock Device",
+            Font = new System.Drawing.Font("Segoe UI", 10.5f, System.Drawing.FontStyle.Bold),
+            BackColor = System.Drawing.Color.FromArgb(79, 70, 229),
+            ForeColor = System.Drawing.Color.White,
+            FlatStyle = System.Windows.Forms.FlatStyle.Flat,
+            Width = 180,
+            Height = 40,
+            Left = 30,
+            Top = 236
+        };
+
+        unlockBtn.Click += (_, _) =>
+        {
+            var key = keyBox.Text.Trim();
+            if (string.IsNullOrWhiteSpace(key))
+            {
+                errLbl.Text = "Please enter an offline unlock key.";
+                return;
+            }
+
+            try
+            {
+                using var client = new System.IO.Pipes.NamedPipeClientStream(".", "OmniAssetInactivityLockPipe", System.IO.Pipes.PipeDirection.InOut);
+                client.Connect(3000);
+                using var writer = new StreamWriter(client, System.Text.Encoding.UTF8, leaveOpen: true) { AutoFlush = true };
+                using var reader = new StreamReader(client, System.Text.Encoding.UTF8, leaveOpen: true);
+                writer.WriteLine(key);
+                var resp = reader.ReadLine();
+                if (string.Equals(resp, "OK", StringComparison.OrdinalIgnoreCase))
+                {
+                    form.Tag = "UNLOCKED";
+                    form.Close();
+                }
+                else
+                {
+                    errLbl.Text = "Invalid or already-used unlock key.";
+                }
+            }
+            catch (Exception ex)
+            {
+                errLbl.Text = $"Unable to verify key with OmniAssetAgent service: {ex.Message}";
+            }
+        };
+
+        panel.Controls.AddRange([title, reasonLbl, keyBox, errLbl, unlockBtn]);
+        form.Controls.Add(panel);
+        form.Load += (_, _) =>
+        {
+            panel.Left = (form.ClientSize.Width - panel.Width) / 2;
+            panel.Top = (form.ClientSize.Height - panel.Height) / 2;
+        };
+        form.Resize += (_, _) =>
+        {
+            panel.Left = (form.ClientSize.Width - panel.Width) / 2;
+            panel.Top = (form.ClientSize.Height - panel.Height) / 2;
+        };
+
+        System.Windows.Forms.Application.Run(form);
+        return 0;
     }
 }

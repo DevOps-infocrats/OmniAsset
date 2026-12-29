@@ -15,6 +15,7 @@ public interface IOrgEnrollmentService
     Task<OrgEnrollmentKeyStatusDto> RotateOrgKeyAsync(CancellationToken ct = default);
     Task<OrgEnrollmentKeyStatusDto> UpdateOrgKeySettingsAsync(UpdateOrgEnrollmentKeySettingsRequest request, CancellationToken ct = default);
     Task<string> EnsureAndGetOrgKeyForPackagingAsync(CancellationToken ct = default);
+    Task<string> EnsureAndGetOrgKeyForPublicPackagingAsync(string? organizationKey, CancellationToken ct = default);
     Task<AgentAutoEnrollResponse> AutoEnrollAsync(AgentAutoEnrollRequest request, CancellationToken ct = default);
     Task ApproveDeviceAsync(Guid deviceId, CancellationToken ct = default);
 }
@@ -138,6 +139,47 @@ public class OrgEnrollmentService : IOrgEnrollmentService
             .FirstOrDefaultAsync(s => s.TenantId == tenantId, ct)
             ?? throw new NotFoundException(nameof(TenantSettings), tenantId);
 
+        return await ResolveOrGenerateProtectedKeyAsync(settings, logAudit: true, ct);
+    }
+
+    public async Task<string> EnsureAndGetOrgKeyForPublicPackagingAsync(string? organizationKey, CancellationToken ct = default)
+    {
+        Tenant? tenant;
+        if (string.IsNullOrWhiteSpace(organizationKey))
+        {
+            tenant = await _db.Tenants
+                .AsNoTracking()
+                .Where(t => t.Status == TenantStatus.Active)
+                .OrderBy(t => t.CreatedAtUtc)
+                .ThenBy(t => t.Id)
+                .FirstOrDefaultAsync(ct);
+
+            if (tenant == null)
+                throw new NotFoundException("No active organization is configured for agent download.");
+        }
+        else
+        {
+            var normalizedKey = organizationKey.Trim().ToLowerInvariant();
+            tenant = await _db.Tenants
+                .AsNoTracking()
+                .FirstOrDefaultAsync(t => t.TenantKey.ToLower() == normalizedKey, ct);
+
+            if (tenant == null || tenant.Status != TenantStatus.Active)
+                throw new NotFoundException("Invalid or inactive organization key.");
+        }
+
+        var settings = await _db.TenantSettings
+            .IgnoreQueryFilters()
+            .FirstOrDefaultAsync(s => s.TenantId == tenant.Id, ct);
+
+        if (settings == null)
+            throw new NotFoundException("Invalid or inactive organization key.");
+
+        return await ResolveOrGenerateProtectedKeyAsync(settings, logAudit: false, ct);
+    }
+
+    private async Task<string> ResolveOrGenerateProtectedKeyAsync(TenantSettings settings, bool logAudit, CancellationToken ct)
+    {
         if (!settings.OrgEnrollmentKeyEnabled)
             throw new ValidationException("Organization auto-enrollment key is disabled. Enable it before downloading a pre-configured package.");
 
@@ -157,12 +199,15 @@ public class OrgEnrollmentService : IOrgEnrollmentService
         settings.UpdatedAtUtc = DateTime.UtcNow;
         await _db.SaveChangesAsync(ct);
 
-        await _auditService.LogTenantActivityAsync(
-            "OrgEnrollmentKeyGenerated",
-            nameof(TenantSettings),
-            settings.Id.ToString(),
-            null,
-            new { keyPrefix = settings.OrgEnrollmentKeyPrefix });
+        if (logAudit)
+        {
+            await _auditService.LogTenantActivityAsync(
+                "OrgEnrollmentKeyGenerated",
+                nameof(TenantSettings),
+                settings.Id.ToString(),
+                null,
+                new { keyPrefix = settings.OrgEnrollmentKeyPrefix });
+        }
 
         return rawKey;
     }
@@ -229,6 +274,14 @@ public class OrgEnrollmentService : IOrgEnrollmentService
         var targetStatus = settings.AutoApproveOrgEnrollments ? DeviceStatus.Online : DeviceStatus.EnrollmentPending;
         var now = DateTime.UtcNow;
 
+        var normalizedEmail = NormalizeAndValidateEmails(request.EmployeeEmail);
+        var empName = ClampOptional(request.EmployeeName, 200);
+        var empId = ClampOptional(request.EmployeeId ?? request.EmployeeCode, 100);
+        var dept = ClampOptional(request.Department, 150);
+        var office = ClampOptional(request.OfficeLocation, 200);
+        var assetTag = ClampOptional(request.AssetTag, 100);
+        var notes = ClampOptional(request.Notes, 1000);
+
         Device device;
         if (existingDevice != null)
         {
@@ -255,6 +308,14 @@ public class OrgEnrollmentService : IOrgEnrollmentService
             device.LastHeartbeatUtc = now;
             device.LastScanUtc = now;
             device.UpdatedAtUtc = now;
+
+            if (empName != null) device.AssignedEmployeeName = empName;
+            if (normalizedEmail != null) device.AssignedEmployeeEmail = normalizedEmail;
+            if (empId != null) device.AssignedEmployeeId = empId;
+            if (dept != null) device.Department = dept;
+            if (office != null) device.OfficeLocation = office;
+            if (assetTag != null) device.AssetTag = assetTag;
+            if (notes != null) device.InstallNotes = notes;
 
             if (device.Credential != null)
             {
@@ -305,7 +366,14 @@ public class OrgEnrollmentService : IOrgEnrollmentService
                 Status = targetStatus,
                 LastHeartbeatUtc = now,
                 LastScanUtc = now,
-                CreatedAtUtc = now
+                CreatedAtUtc = now,
+                AssignedEmployeeName = empName,
+                AssignedEmployeeEmail = normalizedEmail,
+                AssignedEmployeeId = empId,
+                Department = dept,
+                OfficeLocation = office,
+                AssetTag = assetTag,
+                InstallNotes = notes
             };
 
             _db.Devices.Add(device);
@@ -381,6 +449,55 @@ public class OrgEnrollmentService : IOrgEnrollmentService
 
     private static string ComputeSha256(string input) =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(input))).ToLowerInvariant();
+
+    private static string? ClampOptional(string? value, int maxLen)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return null;
+        var trimmed = value.Trim();
+        return trimmed.Length <= maxLen ? trimmed : trimmed[..maxLen];
+    }
+
+    public static string? NormalizeAndValidateEmails(string? rawEmails)
+    {
+        if (string.IsNullOrWhiteSpace(rawEmails))
+            return null;
+
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var valid = new List<string>();
+        foreach (var part in rawEmails.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (string.IsNullOrWhiteSpace(part))
+                continue;
+
+            try
+            {
+                var addr = new System.Net.Mail.MailAddress(part);
+                var atIndex = addr.Address.IndexOf('@');
+                if (!string.Equals(addr.Address, part, StringComparison.OrdinalIgnoreCase)
+                    || atIndex <= 0
+                    || !addr.Address[(atIndex + 1)..].Contains('.'))
+                {
+                    throw new ValidationException($"Invalid employee email format: '{part}'.");
+                }
+            }
+            catch (FormatException)
+            {
+                throw new ValidationException($"Invalid employee email format: '{part}'.");
+            }
+
+            if (seen.Add(part))
+                valid.Add(part);
+        }
+
+        if (valid.Count == 0)
+            return null;
+
+        var joined = string.Join(", ", valid);
+        if (joined.Length > 500)
+            throw new ValidationException("Combined employee email list must not exceed 500 characters.");
+
+        return joined;
+    }
 
     private static OrgEnrollmentKeyStatusDto MapStatus(TenantSettings s, int enrolledCount) => new(
         HasKey: !string.IsNullOrEmpty(s.OrgEnrollmentKeyHash),

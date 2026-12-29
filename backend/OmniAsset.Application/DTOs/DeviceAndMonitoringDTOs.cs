@@ -24,7 +24,13 @@ public record DeviceDto(
     DateTime? LastHeartbeatUtc,
     DateTime? BootTimeUtc,
     bool IsRevoked,
-    string? AssignedEmployeeName
+    string? AssignedEmployeeName,
+    string? AssignedEmployeeEmail = null,
+    string[]? AssignedEmployeeEmails = null,
+    string? AssignedEmployeeId = null,
+    string? Department = null,
+    string? OfficeLocation = null,
+    string? InstallNotes = null
 );
 
 public record DeviceDetailDto(
@@ -56,7 +62,14 @@ public record DeviceDetailDto(
     DeviceLocationDto? LatestLocation,
     List<DeviceHeartbeatDto> RecentHeartbeats,
     List<DeviceDriveDto> Drives,
-    List<DeviceMemoryModuleDto> MemoryModules
+    List<DeviceMemoryModuleDto> MemoryModules,
+    string? AssignedEmployeeName = null,
+    string? AssignedEmployeeEmail = null,
+    string[]? AssignedEmployeeEmails = null,
+    string? AssignedEmployeeId = null,
+    string? Department = null,
+    string? OfficeLocation = null,
+    string? InstallNotes = null
 );
 
 public record DeviceDriveDto(
@@ -299,7 +312,13 @@ public record AgentAutoEnrollRequest(
     List<DeviceDriveDto>? Drives = null,
     List<DeviceMemoryModuleDto>? MemoryModules = null,
     string? AssetTag = null,
-    string? EmployeeCode = null
+    string? EmployeeCode = null,
+    string? EmployeeName = null,
+    string? EmployeeEmail = null,
+    string? EmployeeId = null,
+    string? Department = null,
+    string? OfficeLocation = null,
+    string? Notes = null
 );
 
 public record AgentAutoEnrollResponse(

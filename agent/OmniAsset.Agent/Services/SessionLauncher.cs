@@ -109,6 +109,68 @@ public static class SessionLauncher
             return new HelperDispatchResult(true, true, false, 0, $"Applied across {launched} active session(s).", lockStatus, lockMessage);
     }
 
+    public static void LaunchInactivityLockOverlayInActiveSessions(string helperPath, string hostname, string reason, ILogger logger)
+    {
+        if (!File.Exists(helperPath))
+            return;
+
+        if (Process.GetProcessesByName("OmniAsset.WallpaperHelper").Any())
+            return;
+
+        if (!WTSEnumerateSessions(IntPtr.Zero, 0, 1, out var pSessionInfo, out var sessionCount))
+            return;
+
+        try
+        {
+            var structSize = Marshal.SizeOf<WTS_SESSION_INFO>();
+            for (int i = 0; i < sessionCount; i++)
+            {
+                var info = Marshal.PtrToStructure<WTS_SESSION_INFO>(pSessionInfo + i * structSize);
+                if (info.State != WTS_CONNECTSTATE_CLASS.WTSActive || info.SessionId <= 0)
+                    continue;
+
+                if (!WTSQueryUserToken((uint)info.SessionId, out var userToken))
+                    continue;
+
+                IntPtr primaryToken = IntPtr.Zero;
+                IntPtr envBlock = IntPtr.Zero;
+                PROCESS_INFORMATION pi = default;
+                try
+                {
+                    if (!DuplicateTokenEx(userToken, TOKEN_ALL_ACCESS, IntPtr.Zero,
+                        SECURITY_IMPERSONATION_LEVEL.SecurityImpersonation, TOKEN_TYPE.TokenPrimary, out primaryToken))
+                        continue;
+
+                    if (!CreateEnvironmentBlock(out envBlock, primaryToken, false))
+                        continue;
+
+                    var safeReason = reason.Replace("\"", "'");
+                    var safeHost = hostname.Replace("\"", "'");
+                    var si = new STARTUPINFO { cb = Marshal.SizeOf<STARTUPINFO>(), lpDesktop = @"winsta0\default" };
+                    var cmdLine = $"\"{helperPath}\" --inactivity-lock --hostname \"{safeHost}\" --reason \"{safeReason}\"";
+                    if (!CreateProcessAsUser(primaryToken, helperPath, cmdLine, IntPtr.Zero, IntPtr.Zero, false,
+                        CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT, envBlock,
+                        Path.GetDirectoryName(helperPath) ?? AppContext.BaseDirectory, ref si, out pi))
+                    {
+                        logger.LogWarning("CreateProcessAsUser(--inactivity-lock) failed for session {SessionId} (Win32 {Err}).", info.SessionId, Marshal.GetLastWin32Error());
+                    }
+                }
+                finally
+                {
+                    if (pi.hProcess != IntPtr.Zero) CloseHandle(pi.hProcess);
+                    if (pi.hThread != IntPtr.Zero) CloseHandle(pi.hThread);
+                    if (envBlock != IntPtr.Zero) DestroyEnvironmentBlock(envBlock);
+                    if (primaryToken != IntPtr.Zero) CloseHandle(primaryToken);
+                    CloseHandle(userToken);
+                }
+            }
+        }
+        finally
+        {
+            WTSFreeMemory(pSessionInfo);
+        }
+    }
+
     public static UserLocationResult? LaunchLocationReadInActiveSession(string helperPath, ILogger logger)
     {
         if (!File.Exists(helperPath))

@@ -235,7 +235,14 @@ public record AgentAutoEnrollPayload(
     string? BiosVersion,
     string AgentVersion,
     IReadOnlyList<DriveInventory> Drives,
-    IReadOnlyList<MemoryModuleInventory> MemoryModules
+    IReadOnlyList<MemoryModuleInventory> MemoryModules,
+    string? EmployeeName = null,
+    string? EmployeeEmail = null,
+    string? EmployeeId = null,
+    string? Department = null,
+    string? OfficeLocation = null,
+    string? AssetTag = null,
+    string? Notes = null
 );
 
 public record AgentAutoEnrollResult(

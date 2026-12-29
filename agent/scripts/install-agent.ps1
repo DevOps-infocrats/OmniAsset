@@ -11,10 +11,32 @@ param(
     [string]$ServerUrl,
     [string]$EnrollmentToken,
     [string]$InstallDir = "$env:ProgramFiles\OmniAsset\Agent",
+    [string]$EmployeeName,
+    [string]$EmployeeEmail,
+    [string]$EmployeeId,
+    [string]$Department,
+    [string]$OfficeLocation,
+    [string]$AssetTag,
+    [string]$Notes,
     [switch]$NonInteractive
 )
 
 $ErrorActionPreference = "Stop"
+
+function Format-EmailList {
+    param([string]$Raw)
+    if ([string]::IsNullOrWhiteSpace($Raw)) { return $null }
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $list = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($part in ($Raw -split ',')) {
+        $trimmed = $part.Trim()
+        if (-not [string]::IsNullOrWhiteSpace($trimmed) -and $seen.Add($trimmed)) {
+            $list.Add($trimmed)
+        }
+    }
+    if ($list.Count -eq 0) { return $null }
+    return ($list -join ', ')
+}
 
 function Test-ServerTcpReachable {
     param([string]$Url)
@@ -206,7 +228,29 @@ if (-not [string]::IsNullOrWhiteSpace($ServerUrl) -and -not [string]::IsNullOrWh
                 }
             }
 
-            & "$AgentExe" auto-enroll
+            if (-not $NonInteractive) {
+                Write-Host ""
+                Write-Host "Optional User / Assignment Details (press Enter to skip):"
+                if ([string]::IsNullOrWhiteSpace($EmployeeName))   { $EmployeeName   = Read-Host "  1. Employee Name / Assigned User (press Enter to skip)" }
+                if ([string]::IsNullOrWhiteSpace($EmployeeEmail))  { $EmployeeEmail  = Read-Host "  2. Employee Email(s) (comma-separated, e.g. a@company.com, b@company.com, press Enter to skip)" }
+                if ([string]::IsNullOrWhiteSpace($EmployeeId))     { $EmployeeId     = Read-Host "  3. Employee ID (press Enter to skip)" }
+                if ([string]::IsNullOrWhiteSpace($Department))     { $Department     = Read-Host "  4. Department (press Enter to skip)" }
+                if ([string]::IsNullOrWhiteSpace($OfficeLocation)) { $OfficeLocation = Read-Host "  5. Office Location / Branch (press Enter to skip)" }
+                if ([string]::IsNullOrWhiteSpace($AssetTag))       { $AssetTag       = Read-Host "  6. Asset Tag (press Enter to skip)" }
+                if ([string]::IsNullOrWhiteSpace($Notes))          { $Notes          = Read-Host "  7. Notes (press Enter to skip)" }
+            }
+
+            $NormalizedEmail = Format-EmailList -Raw $EmployeeEmail
+            $AutoEnrollArgs = @("auto-enroll")
+            if (-not [string]::IsNullOrWhiteSpace($EmployeeName))   { $AutoEnrollArgs += @("--employee-name", $EmployeeName.Trim()) }
+            if (-not [string]::IsNullOrWhiteSpace($NormalizedEmail)) { $AutoEnrollArgs += @("--employee-email", $NormalizedEmail) }
+            if (-not [string]::IsNullOrWhiteSpace($EmployeeId))     { $AutoEnrollArgs += @("--employee-id", $EmployeeId.Trim()) }
+            if (-not [string]::IsNullOrWhiteSpace($Department))     { $AutoEnrollArgs += @("--department", $Department.Trim()) }
+            if (-not [string]::IsNullOrWhiteSpace($OfficeLocation)) { $AutoEnrollArgs += @("--office-location", $OfficeLocation.Trim()) }
+            if (-not [string]::IsNullOrWhiteSpace($AssetTag))       { $AutoEnrollArgs += @("--asset-tag", $AssetTag.Trim()) }
+            if (-not [string]::IsNullOrWhiteSpace($Notes))          { $AutoEnrollArgs += @("--notes", $Notes.Trim()) }
+
+            & "$AgentExe" @AutoEnrollArgs
             if ($LASTEXITCODE -ne 0) {
                 Write-Error "Zero-token auto-enrollment failed with exit code $LASTEXITCODE."
                 exit $LASTEXITCODE

@@ -44,7 +44,12 @@ import {
   DepartmentLookupDto,
   WallpaperStatusBroadcastDto,
   OrgEnrollmentKeyStatusDto,
-  UpdateOrgEnrollmentKeySettingsRequest
+  UpdateOrgEnrollmentKeySettingsRequest,
+  InactivityLockPolicyDto,
+  UpdateInactivityLockPolicyRequest,
+  InactivityLockDeviceDto,
+  GeneratedUnlockKeyDto,
+  DeviceUnlockKeyLogDto
 } from '../models/models';
 
 const API_BASE = environment.apiBaseUrl;
@@ -350,6 +355,15 @@ export class DeviceService {
     return this.http.get(`${API_BASE}/device-enrollment/agent-package/zip`, { responseType: 'blob', observe: 'response' });
   }
 
+  downloadPublicAgentPackageZip(orgKey?: string): Observable<HttpResponse<Blob>> {
+    const params = orgKey ? { orgKey } : undefined;
+    return this.http.get(`${API_BASE}/public/agent-package/zip`, {
+      params,
+      responseType: 'blob',
+      observe: 'response'
+    });
+  }
+
   downloadAgentExecutable(): Observable<HttpResponse<Blob>> {
     return this.http.get(`${API_BASE}/device-enrollment/agent-package/exe`, { responseType: 'blob', observe: 'response' });
   }
@@ -508,5 +522,43 @@ export class WallpaperService {
 
   getDepartments(): Observable<DepartmentLookupDto[]> {
     return this.http.get<DepartmentLookupDto[]>(`${API_BASE}/wallpapers/departments`);
+  }
+}
+
+@Injectable({ providedIn: 'root' })
+export class InactivityLockService {
+  constructor(private http: HttpClient) {}
+
+  getTenantPolicy(): Observable<InactivityLockPolicyDto> {
+    return this.http.get<InactivityLockPolicyDto>(`${API_BASE}/inactivity-lock/policy`);
+  }
+
+  updateTenantPolicy(req: UpdateInactivityLockPolicyRequest): Observable<InactivityLockPolicyDto> {
+    return this.http.put<InactivityLockPolicyDto>(`${API_BASE}/inactivity-lock/policy`, req);
+  }
+
+  setDeviceOverride(deviceId: string, req: UpdateInactivityLockPolicyRequest): Observable<InactivityLockPolicyDto> {
+    return this.http.put<InactivityLockPolicyDto>(`${API_BASE}/inactivity-lock/devices/${deviceId}/override`, req);
+  }
+
+  clearDeviceOverride(deviceId: string): Observable<void> {
+    return this.http.delete<void>(`${API_BASE}/inactivity-lock/devices/${deviceId}/override`);
+  }
+
+  getMonitoredDevices(search?: string, status?: number | null): Observable<InactivityLockDeviceDto[]> {
+    const params: any = {};
+    if (search) params.search = search;
+    if (status !== null && status !== undefined) params.status = status;
+    return this.http.get<InactivityLockDeviceDto[]>(`${API_BASE}/inactivity-lock/devices`, { params });
+  }
+
+  generateUnlockKey(deviceId: string): Observable<GeneratedUnlockKeyDto> {
+    return this.http.post<GeneratedUnlockKeyDto>(`${API_BASE}/inactivity-lock/devices/${deviceId}/generate-key`, {});
+  }
+
+  getHistory(deviceId?: string): Observable<DeviceUnlockKeyLogDto[]> {
+    const params: any = {};
+    if (deviceId) params.deviceId = deviceId;
+    return this.http.get<DeviceUnlockKeyLogDto[]>(`${API_BASE}/inactivity-lock/history`, { params });
   }
 }

@@ -361,6 +361,12 @@ export interface DeviceDto {
   bootTimeUtc?: string;
   isRevoked: boolean;
   assignedEmployeeName?: string;
+  assignedEmployeeEmail?: string | null;
+  assignedEmployeeEmails?: string[];
+  assignedEmployeeId?: string | null;
+  department?: string | null;
+  officeLocation?: string | null;
+  installNotes?: string | null;
 }
 
 export interface DeviceDetailDto extends DeviceDto {
@@ -691,4 +697,62 @@ export interface UpdateOrgEnrollmentKeySettingsRequest {
   autoApprove: boolean;
   expiresAtUtc?: string | null;
   maxDevices?: number | null;
+}
+
+// --- Inactivity Lock & Offline Unlock Key Module ---
+
+export interface InactivityLockPolicyDto {
+  id?: string | null;
+  deviceId?: string | null;
+  isEnabled: boolean;
+  policyMode: 1 | 2; // 1=Duration, 2=CutoffDateTime
+  maxOfflineMinutes?: number | null;
+  cutoffAtUtc?: string | null;
+  updatedByEmail?: string | null;
+  updatedAtUtc?: string | null;
+}
+
+export interface UpdateInactivityLockPolicyRequest {
+  isEnabled: boolean;
+  policyMode: 1 | 2;
+  maxOfflineMinutes?: number | null;
+  cutoffAtUtc?: string | null;
+}
+
+export interface InactivityLockDeviceDto {
+  deviceId: string;
+  hostname: string;
+  assignedEmployeeName?: string | null;
+  department?: string | null;
+  lastHeartbeatUtc?: string | null;
+  elapsedOfflineMinutes?: number | null;
+  hasDeviceOverride: boolean;
+  isEnabled: boolean;
+  policyMode: 1 | 2;
+  effectiveMaxOfflineMinutes?: number | null;
+  effectiveCutoffAtUtc?: string | null;
+  status: number; // 0=Disabled, 1=Active, 2=Warning, 3=LockDue, 4=Locked
+  lastLockEventAtUtc?: string | null;
+  lastUnlockAtUtc?: string | null;
+}
+
+export interface GeneratedUnlockKeyDto {
+  deviceId: string;
+  hostname: string;
+  unlockKey: string;
+  counterUsed: number;
+  generatedAtUtc: string;
+  expiresAtUtc: string;
+}
+
+export interface DeviceUnlockKeyLogDto {
+  id: string;
+  deviceId: string;
+  hostname: string;
+  generatedByEmail: string;
+  generatedAtUtc: string;
+  expiresAtUtc?: string | null;
+  counterUsed: number;
+  unlockedAtUtc?: string | null;
+  unlockNotes?: string | null;
 }

@@ -55,6 +55,11 @@ public class AppDbContext : DbContext, IAppDbContext
     public DbSet<DeviceConfigurationRule> DeviceConfigurationRules => Set<DeviceConfigurationRule>();
     public DbSet<DevicePolicyStatus> DevicePolicyStatuses => Set<DevicePolicyStatus>();
 
+    // Inactivity Lock & Offline Unlock Key entities
+    public DbSet<InactivityLockPolicy> InactivityLockPolicies => Set<InactivityLockPolicy>();
+    public DbSet<DeviceInactivityLockState> DeviceInactivityLockStates => Set<DeviceInactivityLockState>();
+    public DbSet<DeviceUnlockKeyLog> DeviceUnlockKeyLogs => Set<DeviceUnlockKeyLog>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);
@@ -232,6 +237,13 @@ public class AppDbContext : DbContext, IAppDbContext
             b.HasKey(d => d.Id);
             b.HasIndex(d => new { d.TenantId, d.Hostname });
             b.HasIndex(d => new { d.TenantId, d.SystemSerialNumber });
+            b.Property(d => d.AssignedEmployeeName).HasMaxLength(200);
+            b.Property(d => d.AssignedEmployeeEmail).HasMaxLength(500);
+            b.Property(d => d.AssignedEmployeeId).HasMaxLength(100);
+            b.Property(d => d.Department).HasMaxLength(150);
+            b.Property(d => d.OfficeLocation).HasMaxLength(200);
+            b.Property(d => d.AssetTag).HasMaxLength(100);
+            b.Property(d => d.InstallNotes).HasMaxLength(1000);
 
             b.HasOne(d => d.Credential)
                 .WithOne(c => c.Device)
@@ -336,6 +348,41 @@ public class AppDbContext : DbContext, IAppDbContext
             b.HasOne(p => p.Device)
                 .WithMany()
                 .HasForeignKey(p => p.DeviceId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<InactivityLockPolicy>(b =>
+        {
+            b.HasKey(p => p.Id);
+            b.HasIndex(p => new { p.TenantId, p.DeviceId });
+            b.Property(p => p.UpdatedByEmail).HasMaxLength(256);
+            b.HasOne(p => p.Device)
+                .WithMany()
+                .HasForeignKey(p => p.DeviceId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<DeviceInactivityLockState>(b =>
+        {
+            b.HasKey(s => s.Id);
+            b.HasIndex(s => new { s.TenantId, s.DeviceId }).IsUnique();
+            b.Property(s => s.UnlockSecretProtected).IsRequired();
+            b.Property(s => s.LastUnlockReason).HasMaxLength(500);
+            b.HasOne(s => s.Device)
+                .WithMany()
+                .HasForeignKey(s => s.DeviceId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<DeviceUnlockKeyLog>(b =>
+        {
+            b.HasKey(l => l.Id);
+            b.HasIndex(l => new { l.TenantId, l.DeviceId, l.GeneratedAtUtc });
+            b.Property(l => l.GeneratedByEmail).HasMaxLength(256).IsRequired();
+            b.Property(l => l.UnlockNotes).HasMaxLength(500);
+            b.HasOne(l => l.Device)
+                .WithMany()
+                .HasForeignKey(l => l.DeviceId)
                 .OnDelete(DeleteBehavior.Cascade);
         });
 

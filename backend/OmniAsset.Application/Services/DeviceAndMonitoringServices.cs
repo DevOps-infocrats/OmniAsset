@@ -91,6 +91,7 @@ public class DeviceAndMonitoringServices : IDeviceService, IEnrollmentService, I
         var query = _db.Devices
             .Include(d => d.Asset)
                 .ThenInclude(a => a!.Employee)
+                    .ThenInclude(e => e!.Department)
             .Where(d => d.TenantId == tenantId);
 
         if (!string.IsNullOrWhiteSpace(search))
@@ -100,6 +101,10 @@ public class DeviceAndMonitoringServices : IDeviceService, IEnrollmentService, I
                                   || d.PrimaryIpAddress.Contains(s)
                                   || d.MacAddress.ToLower().Contains(s)
                                   || d.SystemSerialNumber.ToLower().Contains(s)
+                                  || (d.AssignedEmployeeName != null && d.AssignedEmployeeName.ToLower().Contains(s))
+                                  || (d.AssignedEmployeeEmail != null && d.AssignedEmployeeEmail.ToLower().Contains(s))
+                                  || (d.Department != null && d.Department.ToLower().Contains(s))
+                                  || (d.AssetTag != null && d.AssetTag.ToLower().Contains(s))
                                   || (d.Asset != null && d.Asset.AssetId.ToLower().Contains(s)));
         }
 
@@ -114,7 +119,7 @@ public class DeviceAndMonitoringServices : IDeviceService, IEnrollmentService, I
         return list.Select(d => new DeviceDto(
             d.Id,
             d.AssetId,
-            d.Asset?.AssetId,
+            d.Asset?.AssetId ?? d.AssetTag,
             d.Hostname,
             d.OperatingSystem,
             d.OsVersion,
@@ -133,7 +138,13 @@ public class DeviceAndMonitoringServices : IDeviceService, IEnrollmentService, I
             d.LastHeartbeatUtc,
             d.BootTimeUtc,
             d.IsRevoked,
-            d.Asset?.Employee?.FullName
+            d.Asset?.Employee?.FullName ?? d.AssignedEmployeeName,
+            d.AssignedEmployeeEmail,
+            ParseEmails(d.AssignedEmployeeEmail),
+            d.Asset?.Employee?.EmployeeCode ?? d.AssignedEmployeeId,
+            d.Asset?.Employee?.Department?.Name ?? d.Department,
+            d.Asset?.Employee?.OfficeLocation ?? d.OfficeLocation,
+            d.InstallNotes
         )).ToList();
     }
 
@@ -161,6 +172,8 @@ public class DeviceAndMonitoringServices : IDeviceService, IEnrollmentService, I
         var tenantId = RequireTenantId();
         var d = await _db.Devices
             .Include(x => x.Asset)
+                .ThenInclude(a => a!.Employee)
+                    .ThenInclude(e => e!.Department)
             .Include(x => x.Heartbeats.OrderByDescending(h => h.TimestampUtc).Take(10))
             .Include(x => x.Locations.OrderByDescending(l => l.TimestampUtc).Take(1))
             .FirstOrDefaultAsync(x => x.Id == id && x.TenantId == tenantId);
@@ -181,16 +194,28 @@ public class DeviceAndMonitoringServices : IDeviceService, IEnrollmentService, I
         )).ToList();
 
         return new DeviceDetailDto(
-            d.Id, d.AssetId, d.Asset?.AssetId, d.Hostname, d.OperatingSystem,
+            d.Id, d.AssetId, d.Asset?.AssetId ?? d.AssetTag, d.Hostname, d.OperatingSystem,
             d.OsVersion, d.OsBuild, d.Architecture, d.CpuName, d.CpuCores,
             d.LogicalProcessors, d.TotalRamBytes, d.TotalRamGb, d.DiskCapacityGb,
             d.DiskFreeSpaceGb, d.PrimaryIpAddress, d.MacAddress, d.SystemSerialNumber,
             d.BiosVersion, d.AgentVersion, GetEffectiveStatus(d, DateTime.UtcNow), d.LastHeartbeatUtc, d.LastScanUtc,
             d.BootTimeUtc, d.IsRevoked, locDto, heartbeats,
             DeserializeInventory<DeviceDriveDto>(d.DriveInventoryJson),
-            DeserializeInventory<DeviceMemoryModuleDto>(d.MemoryModuleInventoryJson)
+            DeserializeInventory<DeviceMemoryModuleDto>(d.MemoryModuleInventoryJson),
+            d.Asset?.Employee?.FullName ?? d.AssignedEmployeeName,
+            d.AssignedEmployeeEmail,
+            ParseEmails(d.AssignedEmployeeEmail),
+            d.Asset?.Employee?.EmployeeCode ?? d.AssignedEmployeeId,
+            d.Asset?.Employee?.Department?.Name ?? d.Department,
+            d.Asset?.Employee?.OfficeLocation ?? d.OfficeLocation,
+            d.InstallNotes
         );
     }
+
+    private static string[] ParseEmails(string? raw) =>
+        string.IsNullOrWhiteSpace(raw)
+            ? []
+            : raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
     private static List<T> DeserializeInventory<T>(string? inventoryJson) =>
         string.IsNullOrWhiteSpace(inventoryJson)

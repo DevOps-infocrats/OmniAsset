@@ -353,4 +353,180 @@ public class OrgZeroTokenEnrollmentTests
                 Directory.Delete(tempRoot, recursive: true);
         }
     }
+
+    [Fact]
+    public async Task AutoEnroll_WithUserDetailsAndMultipleEmails_NormalizesPersistsAndReturnsInDevicesApi()
+    {
+        var (db, ctx, _) = TestDbContextFactory.CreateInMemory(nameof(AutoEnroll_WithUserDetailsAndMultipleEmails_NormalizesPersistsAndReturnsInDevicesApi));
+        var (tenant, _) = SeedTenant(db);
+        ctx.SetTenant(tenant.Id, tenant.TenantKey);
+        ctx.SetUser(Guid.NewGuid(), "admin@acme.test", false, TenantRole.TenantAdmin);
+
+        var orgSvc = new OrgEnrollmentService(db, ctx, new FakeAuditService(), new DataProtectionOrgKeyProtector(new EphemeralDataProtectionProvider()));
+        var deviceSvc = new DeviceAndMonitoringServices(db, ctx, new FakeAuditService());
+        var rawKey = await orgSvc.EnsureAndGetOrgKeyForPackagingAsync();
+
+        var req = BuildRequest(rawKey, "PC-MULTI", "SN-MULTI-01") with
+        {
+            EmployeeName = "Alice Sharma",
+            EmployeeEmail = " alice@acme.com , bob@acme.com, ALICE@ACME.COM , charlie@acme.com ",
+            EmployeeId = "EMP-42",
+            Department = "IT Operations",
+            OfficeLocation = "Bengaluru HQ",
+            AssetTag = "AST-2026-09",
+            Notes = "Primary + backup contact"
+        };
+
+        var enrolled = await orgSvc.AutoEnrollAsync(req);
+
+        // Re-enroll with omitted user fields -> preserves existing assignment details
+        var reEnrolled = await orgSvc.AutoEnrollAsync(BuildRequest(rawKey, "PC-MULTI", "SN-MULTI-01"));
+        reEnrolled.DeviceId.Should().Be(enrolled.DeviceId);
+
+        var list = await deviceSvc.GetDevicesAsync("Alice", null, 1, 20);
+        list.Should().ContainSingle();
+        var item = list[0];
+        item.AssignedEmployeeName.Should().Be("Alice Sharma");
+        item.AssignedEmployeeEmail.Should().Be("alice@acme.com, bob@acme.com, charlie@acme.com");
+        item.AssignedEmployeeEmails.Should().Equal("alice@acme.com", "bob@acme.com", "charlie@acme.com");
+        item.AssignedEmployeeId.Should().Be("EMP-42");
+        item.Department.Should().Be("IT Operations");
+        item.OfficeLocation.Should().Be("Bengaluru HQ");
+        item.AssetTag.Should().Be("AST-2026-09");
+        item.InstallNotes.Should().Be("Primary + backup contact");
+
+        var detail = await deviceSvc.GetDeviceByIdAsync(enrolled.DeviceId);
+        detail.AssignedEmployeeEmails.Should().Equal("alice@acme.com", "bob@acme.com", "charlie@acme.com");
+        detail.InstallNotes.Should().Be("Primary + backup contact");
+
+        // Tenant isolation: another tenant cannot read this device
+        var otherTenantId = Guid.NewGuid();
+        ctx.SetTenant(otherTenantId, "other");
+        (await deviceSvc.GetDevicesAsync(null, null, 1, 20)).Should().BeEmpty();
+        var act = async () => await deviceSvc.GetDeviceByIdAsync(enrolled.DeviceId);
+        await act.Should().ThrowAsync<NotFoundException>();
+    }
+
+    [Fact]
+    public async Task AutoEnroll_WithInvalidEmailInCommaList_ThrowsValidationException()
+    {
+        var (db, ctx, _) = TestDbContextFactory.CreateInMemory(nameof(AutoEnroll_WithInvalidEmailInCommaList_ThrowsValidationException));
+        var (tenant, _) = SeedTenant(db);
+        ctx.SetTenant(tenant.Id, tenant.TenantKey);
+        ctx.SetUser(Guid.NewGuid(), "admin@acme.test", false, TenantRole.TenantAdmin);
+
+        var orgSvc = new OrgEnrollmentService(db, ctx, new FakeAuditService(), new DataProtectionOrgKeyProtector(new EphemeralDataProtectionProvider()));
+        var rawKey = await orgSvc.EnsureAndGetOrgKeyForPackagingAsync();
+
+        var act = async () => await orgSvc.AutoEnrollAsync(BuildRequest(rawKey, "PC-BAD-MAIL", "SN-BAD-01") with
+        {
+            EmployeeEmail = "valid@acme.com, not-an-email"
+        });
+        await act.Should().ThrowAsync<ValidationException>();
+    }
+
+    [Fact]
+    public async Task DownloadPublicAgentZip_WithValidOrgKey_ReturnsScopedZip()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), "OmniAssetPublicZipTest_" + Guid.NewGuid().ToString("N"));
+        var publishDir = Path.Combine(tempRoot, "publish");
+        var scriptsDir = Path.Combine(tempRoot, "scripts");
+        Directory.CreateDirectory(publishDir);
+        Directory.CreateDirectory(scriptsDir);
+
+        try
+        {
+            await File.WriteAllBytesAsync(Path.Combine(publishDir, "OmniAsset.Agent.exe"), new byte[1024]);
+            await File.WriteAllBytesAsync(Path.Combine(publishDir, "OmniAsset.WallpaperHelper.exe"), new byte[1024]);
+            await File.WriteAllTextAsync(Path.Combine(scriptsDir, "install-agent.ps1"), "Write-Host 'ok'");
+
+            var (db, ctx, _) = TestDbContextFactory.CreateInMemory(nameof(DownloadPublicAgentZip_WithValidOrgKey_ReturnsScopedZip));
+            var (acme, _) = SeedTenant(db, "acme");
+            var (beta, _) = SeedTenant(db, "beta");
+
+            var protector = new DataProtectionOrgKeyProtector(new EphemeralDataProtectionProvider());
+            var orgSvc = new OrgEnrollmentService(db, ctx, new FakeAuditService(), protector);
+            var monitoringSvc = new DeviceAndMonitoringServices(db, ctx, new FakeAuditService());
+
+            // Pre-generate beta's key to ensure public download for acme returns acme's key, not beta's
+            ctx.SetTenant(beta.Id, beta.TenantKey);
+            ctx.SetUser(Guid.NewGuid(), "admin@beta.test", false, TenantRole.TenantAdmin);
+            var betaKey = await orgSvc.EnsureAndGetOrgKeyForPackagingAsync();
+
+            // Clear tenant/user context to simulate anonymous public request
+            ctx.SetTenant(Guid.Empty, null);
+            ctx.SetUser(Guid.Empty, string.Empty, false, TenantRole.Viewer);
+
+            var cfg = new ConfigurationBuilder()
+                .AddInMemoryCollection(new Dictionary<string, string?>
+                {
+                    ["AgentArtifacts:Directory"] = publishDir,
+                    ["AgentArtifacts:ScriptsDirectory"] = scriptsDir,
+                    ["AgentPackaging:PublicServerUrl"] = "https://itam.example.com"
+                })
+                .Build();
+
+            var controller = new DeviceEnrollmentController(
+                monitoringSvc,
+                orgSvc,
+                new FakeWebHostEnvironment(tempRoot),
+                cfg,
+                NullLogger<DeviceEnrollmentController>.Instance);
+
+            var httpContext = new DefaultHttpContext();
+            httpContext.Request.Scheme = "https";
+            httpContext.Request.Host = new HostString("itam.example.com");
+            controller.ControllerContext = new ControllerContext { HttpContext = httpContext };
+
+            var result = await controller.DownloadPublicAgentZip("  ACME ", CancellationToken.None) as FileStreamResult;
+            result.Should().NotBeNull();
+            result!.ContentType.Should().Be("application/zip");
+            result.FileDownloadName.Should().Be("OmniAsset-Agent-win-x64.zip");
+
+            using var archive = new ZipArchive(result.FileStream, ZipArchiveMode.Read);
+            using var cfgReader = new StreamReader(archive.GetEntry("appsettings.json")!.Open());
+            var cfgJson = await cfgReader.ReadToEndAsync();
+            cfgJson.Should().Contain("https://itam.example.com");
+            cfgJson.Should().Contain("oak_");
+            cfgJson.Should().NotContain(betaKey);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+                Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task DownloadPublicAgentZip_WithMissingInvalidOrInactiveOrgKey_ReturnsError()
+    {
+        var (db, ctx, _) = TestDbContextFactory.CreateInMemory(nameof(DownloadPublicAgentZip_WithMissingInvalidOrInactiveOrgKey_ReturnsError));
+        var (suspended, _) = SeedTenant(db, "suspended-org");
+        suspended.Status = TenantStatus.Suspended;
+        await db.SaveChangesAsync();
+
+        var orgSvc = new OrgEnrollmentService(db, ctx, new FakeAuditService(), new DataProtectionOrgKeyProtector(new EphemeralDataProtectionProvider()));
+        var monitoringSvc = new DeviceAndMonitoringServices(db, ctx, new FakeAuditService());
+        var cfg = new ConfigurationBuilder().Build();
+        var controller = new DeviceEnrollmentController(
+            monitoringSvc,
+            orgSvc,
+            new FakeWebHostEnvironment(Path.GetTempPath()),
+            cfg,
+            NullLogger<DeviceEnrollmentController>.Instance);
+
+        var emptyNoActiveAct = async () => await orgSvc.EnsureAndGetOrgKeyForPublicPackagingAsync("   ", CancellationToken.None);
+        await emptyNoActiveAct.Should().ThrowAsync<NotFoundException>();
+
+        var unknownAct = async () => await orgSvc.EnsureAndGetOrgKeyForPublicPackagingAsync("non-existent-org", CancellationToken.None);
+        await unknownAct.Should().ThrowAsync<NotFoundException>();
+
+        var suspendedAct = async () => await orgSvc.EnsureAndGetOrgKeyForPublicPackagingAsync("suspended-org", CancellationToken.None);
+        await suspendedAct.Should().ThrowAsync<NotFoundException>();
+
+        var (_, _) = SeedTenant(db, "default-org");
+        await db.SaveChangesAsync();
+        var defaultKey = await orgSvc.EnsureAndGetOrgKeyForPublicPackagingAsync(null, CancellationToken.None);
+        defaultKey.Should().StartWith("oak_");
+    }
 }

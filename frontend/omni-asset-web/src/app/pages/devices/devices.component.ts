@@ -49,7 +49,14 @@ import { DeviceDto, DeviceDetailDto, DevicePolicyStatusDto } from '../../models/
             <tbody>
               @for (d of devices(); track d.id) {
                 <tr>
-                  <td><strong>{{ d.hostname }}</strong></td>
+                  <td>
+                    <strong>{{ d.hostname }}</strong>
+                    @if (d.assignedEmployeeName || d.department) {
+                      <div class="device-user-sub">
+                        {{ d.assignedEmployeeName || '' }}@if (d.assignedEmployeeName && d.department) { · }{{ d.department || '' }}
+                      </div>
+                    }
+                  </td>
                   <td>{{ d.operatingSystem }} <small class="text-muted">(Build {{ d.osBuild }})</small></td>
                   <td>{{ d.cpuName }} <small class="text-muted">({{ d.cpuCores }} Cores)</small></td>
                   <td>{{ d.totalRamGb }} GB</td>
@@ -163,6 +170,48 @@ import { DeviceDto, DeviceDetailDto, DevicePolicyStatusDto } from '../../models/
               }
             </div>
 
+            <h4 class="mb-2">Assignment / User Details</h4>
+            <div class="specs-grid mb-3">
+              <div class="spec-item">
+                <span class="spec-label">Employee Name</span>
+                <span class="spec-val">{{ dev.assignedEmployeeName || 'Not provided' }}</span>
+              </div>
+              <div class="spec-item">
+                <span class="spec-label">Employee ID</span>
+                <span class="spec-val">{{ dev.assignedEmployeeId || 'Not provided' }}</span>
+              </div>
+              <div class="spec-item">
+                <span class="spec-label">Department</span>
+                <span class="spec-val">{{ dev.department || 'Not provided' }}</span>
+              </div>
+              <div class="spec-item">
+                <span class="spec-label">Office Location / Branch</span>
+                <span class="spec-val">{{ dev.officeLocation || 'Not provided' }}</span>
+              </div>
+              <div class="spec-item">
+                <span class="spec-label">Asset Tag</span>
+                <span class="spec-val">{{ dev.assetTag || 'Not provided' }}</span>
+              </div>
+              <div class="spec-item">
+                <span class="spec-label">Notes</span>
+                <span class="spec-val">{{ dev.installNotes || 'Not provided' }}</span>
+              </div>
+              <div class="spec-item full-span-spec">
+                <span class="spec-label">Email(s)</span>
+                <span class="spec-val">
+                  @if (getEmailList(dev).length > 0) {
+                    <span class="email-chips">
+                      @for (email of getEmailList(dev); track email) {
+                        <a class="email-chip" [href]="'mailto:' + email">{{ email }}</a>
+                      }
+                    </span>
+                  } @else {
+                    <span>Not provided</span>
+                  }
+                </span>
+              </div>
+            </div>
+
             <h4 class="mb-2">Storage Drives</h4>
             <div class="table-container mb-3">
               <table>
@@ -273,6 +322,15 @@ import { DeviceDto, DeviceDetailDto, DevicePolicyStatusDto } from '../../models/
     .d-flex { display: flex; }
     .justify-content-between { justify-content: space-between; }
     .align-items-center { align-items: center; }
+    .device-user-sub { font-size: 0.78rem; color: var(--text-muted); margin-top: 0.15rem; }
+    .full-span-spec { grid-column: 1 / -1; }
+    .email-chips { display: flex; flex-wrap: wrap; gap: 0.35rem; margin-top: 0.25rem; }
+    .email-chip {
+      display: inline-block; padding: 0.18rem 0.5rem; border-radius: 999px;
+      background: var(--primary-light); color: var(--primary); font-size: 0.78rem;
+      font-weight: 600; text-decoration: none; border: 1px solid #c8c9f5;
+    }
+    .email-chip:hover { text-decoration: underline; }
   `]
 })
 export class DevicesComponent implements OnInit, OnDestroy {
@@ -345,6 +403,17 @@ export class DevicesComponent implements OnInit, OnDestroy {
       case 4: return 'Revoked';
       default: return 'Never Seen / Stale';
     }
+  }
+
+  getEmailList(dev: DeviceDetailDto): string[] {
+    if (dev.assignedEmployeeEmails && dev.assignedEmployeeEmails.length > 0) {
+      return dev.assignedEmployeeEmails;
+    }
+    if (!dev.assignedEmployeeEmail) return [];
+    return dev.assignedEmployeeEmail
+      .split(',')
+      .map(e => e.trim())
+      .filter(e => e.length > 0);
   }
 
   revokeDevice(d: DeviceDto): void {

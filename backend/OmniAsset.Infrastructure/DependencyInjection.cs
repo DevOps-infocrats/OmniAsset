@@ -66,6 +66,7 @@ public static class DependencyInjection
         services.AddScoped<IChangeApprovalService, ChangeApprovalService>();
         services.AddScoped<IAssetService, AssetService>();
         services.AddScoped<IWallpaperModuleService, WallpaperModuleService>();
+        services.AddScoped<IInactivityLockService, InactivityLockService>();
         services.AddScoped<IOrgEnrollmentService, OrgEnrollmentService>();
         services.AddSingleton<IOrgKeyProtector, DataProtectionOrgKeyProtector>();
         services.AddDataProtection();

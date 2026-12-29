@@ -52,6 +52,11 @@ public interface IAppDbContext
     DbSet<DeviceConfigurationRule> DeviceConfigurationRules { get; }
     DbSet<DevicePolicyStatus> DevicePolicyStatuses { get; }
 
+    // Inactivity Lock & Offline Unlock Key entities
+    DbSet<InactivityLockPolicy> InactivityLockPolicies { get; }
+    DbSet<DeviceInactivityLockState> DeviceInactivityLockStates { get; }
+    DbSet<DeviceUnlockKeyLog> DeviceUnlockKeyLogs { get; }
+
     Task<int> SaveChangesAsync(CancellationToken cancellationToken = default);
 }
 

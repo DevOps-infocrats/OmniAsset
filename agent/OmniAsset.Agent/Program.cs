@@ -40,7 +40,7 @@ if (args.Length > 0)
 
     if (firstArg.Equals("auto-enroll", StringComparison.OrdinalIgnoreCase))
     {
-        return await HandleAutoEnrollCommandAsync(args.Any(a => a.Equals("--force", StringComparison.OrdinalIgnoreCase)));
+        return await HandleAutoEnrollCommandAsync(args);
     }
 
     if (firstArg.Equals("install", StringComparison.OrdinalIgnoreCase) ||
@@ -76,14 +76,24 @@ builder.Services.AddSingleton(serviceProvider => new LocationCollector(
     new HttpClient { Timeout = TimeSpan.FromSeconds(15) },
     serviceProvider.GetRequiredService<ILogger<LocationCollector>>()));
 builder.Services.AddSingleton<WallpaperPolicyService>();
+builder.Services.AddSingleton<InactivityLockAgentService>();
 builder.Services.AddHostedService<Worker>();
 
 var host = builder.Build();
 host.Run();
 return 0;
 
-static async Task<int> HandleAutoEnrollCommandAsync(bool force = false)
+static async Task<int> HandleAutoEnrollCommandAsync(string[] args)
 {
+    var force = args.Any(a => a.Equals("--force", StringComparison.OrdinalIgnoreCase));
+    var employeeName = TrimOrNull(GetCliOption(args, "--employee-name"));
+    var employeeEmail = NormalizeEmailList(GetCliOption(args, "--employee-email"));
+    var employeeId = TrimOrNull(GetCliOption(args, "--employee-id"));
+    var department = TrimOrNull(GetCliOption(args, "--department"));
+    var officeLocation = TrimOrNull(GetCliOption(args, "--office-location"));
+    var assetTag = TrimOrNull(GetCliOption(args, "--asset-tag"));
+    var notes = TrimOrNull(GetCliOption(args, "--notes"));
+
     Console.WriteLine("=== OmniAsset Zero-Token Auto-Enrollment ===");
     var vault = new CredentialVault();
     if (!force && vault.LoadCredentials() != null)
@@ -139,7 +149,14 @@ static async Task<int> HandleAutoEnrollCommandAsync(bool force = false)
             BiosVersion: inv.BiosVersion,
             AgentVersion: inv.AgentVersion,
             Drives: inv.Drives,
-            MemoryModules: inv.MemoryModules
+            MemoryModules: inv.MemoryModules,
+            EmployeeName: employeeName,
+            EmployeeEmail: employeeEmail,
+            EmployeeId: employeeId,
+            Department: department,
+            OfficeLocation: officeLocation,
+            AssetTag: assetTag,
+            Notes: notes
         );
 
         using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
@@ -500,4 +517,33 @@ static void HandleStatusCommand()
     Console.WriteLine($"Location Tracking:  {(creds.LocationReportingEnabled ? "Enabled" : "Disabled")}");
     Console.WriteLine($"IP Location Fallback: {(creds.AllowIpGeolocationFallback ? "Enabled" : "Disabled")}");
     Console.WriteLine("DPAPI Vault File:   Protected and locked in %ProgramData%\\OmniAsset\\agent_vault.dat");
+}
+
+static string? GetCliOption(string[] args, string flag)
+{
+    for (int i = 0; i < args.Length - 1; i++)
+    {
+        if (args[i].Equals(flag, StringComparison.OrdinalIgnoreCase))
+            return args[i + 1];
+    }
+    return null;
+}
+
+static string? TrimOrNull(string? value)
+{
+    if (string.IsNullOrWhiteSpace(value)) return null;
+    return value.Trim();
+}
+
+static string? NormalizeEmailList(string? raw)
+{
+    if (string.IsNullOrWhiteSpace(raw)) return null;
+    var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    var list = new List<string>();
+    foreach (var part in raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+    {
+        if (!string.IsNullOrWhiteSpace(part) && seen.Add(part))
+            list.Add(part);
+    }
+    return list.Count == 0 ? null : string.Join(", ", list);
 }

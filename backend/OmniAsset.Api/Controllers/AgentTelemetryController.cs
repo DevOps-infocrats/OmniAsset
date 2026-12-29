@@ -18,6 +18,7 @@ public class AgentTelemetryController : ControllerBase
     private readonly IOrgEnrollmentService _orgEnrollmentService;
     private readonly IHeartbeatService _heartbeatService;
     private readonly IWallpaperModuleService _wallpaperService;
+    private readonly IInactivityLockService _inactivityLockService;
     private readonly IConfiguration _configuration;
     private readonly IHubContext<DeviceHub> _hubContext;
     private readonly ILogger<AgentTelemetryController> _logger;
@@ -27,6 +28,7 @@ public class AgentTelemetryController : ControllerBase
         IOrgEnrollmentService orgEnrollmentService,
         IHeartbeatService heartbeatService,
         IWallpaperModuleService wallpaperService,
+        IInactivityLockService inactivityLockService,
         IConfiguration configuration,
         IHubContext<DeviceHub> hubContext,
         ILogger<AgentTelemetryController> logger)
@@ -35,6 +37,7 @@ public class AgentTelemetryController : ControllerBase
         _orgEnrollmentService = orgEnrollmentService;
         _heartbeatService = heartbeatService;
         _wallpaperService = wallpaperService;
+        _inactivityLockService = inactivityLockService;
         _configuration = configuration;
         _hubContext = hubContext;
         _logger = logger;
@@ -177,6 +180,43 @@ public class AgentTelemetryController : ControllerBase
                 .SendAsync("WallpaperDeviceStatusUpdated", broadcast, ct);
         }
 
+        return Ok(new { success = true });
+    }
+
+    // --- Inactivity Lock & Offline Unlock Sync Endpoints ---
+
+    [HttpGet("inactivity-lock/sync")]
+    [HttpGet("/api/agent/inactivity-lock/sync")]
+    [EnableRateLimiting("agent-poll")]
+    [ProducesResponseType(typeof(AgentInactivityLockSyncDto), StatusCodes.Status200OK)]
+    public async Task<IActionResult> GetInactivityLockSync(
+        [FromHeader(Name = "X-Device-Id")] Guid? deviceId,
+        [FromHeader(Name = "X-Device-Secret")] string? deviceSecret,
+        CancellationToken ct)
+    {
+        if (!deviceId.HasValue || string.IsNullOrWhiteSpace(deviceSecret))
+            return Unauthorized(new { error = "Headers 'X-Device-Id' and 'X-Device-Secret' are required." });
+
+        var device = await _enrollmentService.ValidateDeviceCredentialsAsync(deviceId.Value, deviceSecret);
+        var sync = await _inactivityLockService.GetAgentSyncAsync(device, ct);
+        return Ok(sync);
+    }
+
+    [HttpPost("inactivity-lock/event")]
+    [HttpPost("/api/agent/inactivity-lock/event")]
+    [EnableRateLimiting("agent-poll")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    public async Task<IActionResult> ReportInactivityLockEvent(
+        [FromHeader(Name = "X-Device-Id")] Guid? deviceId,
+        [FromHeader(Name = "X-Device-Secret")] string? deviceSecret,
+        [FromBody] AgentInactivityLockEventRequest request,
+        CancellationToken ct)
+    {
+        if (!deviceId.HasValue || string.IsNullOrWhiteSpace(deviceSecret))
+            return Unauthorized(new { error = "Headers 'X-Device-Id' and 'X-Device-Secret' are required." });
+
+        var device = await _enrollmentService.ValidateDeviceCredentialsAsync(deviceId.Value, deviceSecret);
+        await _inactivityLockService.ReportAgentEventAsync(device, request, ct);
         return Ok(new { success = true });
     }
 }

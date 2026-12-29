@@ -6,6 +6,7 @@ using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using OmniAsset.Application.DTOs;
 using OmniAsset.Application.Services;
 using OmniAsset.Domain.Enums;
@@ -135,7 +136,16 @@ public class DeviceEnrollmentController : ControllerBase
     }
 
     [HttpGet("agent-package/zip")]
-    public async Task<IActionResult> DownloadAgentZip(CancellationToken ct)
+    public Task<IActionResult> DownloadAgentZip(CancellationToken ct)
+        => BuildAgentZipPackageAsync(() => _orgEnrollmentService.EnsureAndGetOrgKeyForPackagingAsync(ct));
+
+    [HttpGet("~/api/v1/public/agent-package/zip")]
+    [AllowAnonymous]
+    [EnableRateLimiting("agent-enroll")]
+    public Task<IActionResult> DownloadPublicAgentZip([FromQuery] string? orgKey, CancellationToken ct)
+        => BuildAgentZipPackageAsync(() => _orgEnrollmentService.EnsureAndGetOrgKeyForPublicPackagingAsync(orgKey, ct));
+
+    private async Task<IActionResult> BuildAgentZipPackageAsync(Func<Task<string>> resolveOrgKey)
     {
         var publishDir = ResolveAgentPublishDirectory();
         var agentExe = publishDir == null ? null : Path.Combine(publishDir, "OmniAsset.Agent.exe");
@@ -169,7 +179,7 @@ public class DeviceEnrollmentController : ControllerBase
             });
         }
 
-        var orgKey = await _orgEnrollmentService.EnsureAndGetOrgKeyForPackagingAsync(ct);
+        var orgKey = await resolveOrgKey();
 
         var effectiveScheme = Request.Headers["X-Forwarded-Proto"].FirstOrDefault()?.Split(',').FirstOrDefault()?.Trim();
         if (string.IsNullOrWhiteSpace(effectiveScheme))

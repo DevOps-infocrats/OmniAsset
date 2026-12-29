@@ -41,6 +41,15 @@ public class Device : BaseEntity, ITenantScoped
     public bool IsRevoked { get; set; }
     public DateTime? RevokedAtUtc { get; set; }
 
+    // Optional install-time user / assignment details
+    public string? AssignedEmployeeName { get; set; }
+    public string? AssignedEmployeeEmail { get; set; }
+    public string? AssignedEmployeeId { get; set; }
+    public string? Department { get; set; }
+    public string? OfficeLocation { get; set; }
+    public string? AssetTag { get; set; }
+    public string? InstallNotes { get; set; }
+
     // Navigations
     public DeviceCredential? Credential { get; set; }
     public ICollection<DeviceHeartbeat> Heartbeats { get; set; } = new List<DeviceHeartbeat>();

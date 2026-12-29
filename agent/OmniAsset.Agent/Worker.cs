@@ -12,6 +12,7 @@ public class Worker : BackgroundService
     private readonly InventoryCollector _inventoryCollector;
     private readonly LocationCollector _locationCollector;
     private readonly WallpaperPolicyService _wallpaperPolicyService;
+    private readonly InactivityLockAgentService _inactivityLockService;
     private readonly IConfiguration _configuration;
     private readonly HttpClient _httpClient;
 
@@ -21,6 +22,7 @@ public class Worker : BackgroundService
         InventoryCollector inventoryCollector,
         LocationCollector locationCollector,
         WallpaperPolicyService wallpaperPolicyService,
+        InactivityLockAgentService inactivityLockService,
         IConfiguration configuration)
     {
         _logger = logger;
@@ -28,6 +30,7 @@ public class Worker : BackgroundService
         _inventoryCollector = inventoryCollector;
         _locationCollector = locationCollector;
         _wallpaperPolicyService = wallpaperPolicyService;
+        _inactivityLockService = inactivityLockService;
         _configuration = configuration;
         _httpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
     }
@@ -37,6 +40,7 @@ public class Worker : BackgroundService
         _logger.LogInformation("OmniAsset Agent started. System architecture: {Arch}", Environment.Is64BitOperatingSystem ? "x64" : "x86");
 
         var wallpaperTask = RunWallpaperPolicyLoopAsync(stoppingToken);
+        var inactivityLockTask = RunInactivityLockLoopAsync(stoppingToken);
 
         while (!stoppingToken.IsCancellationRequested)
         {
@@ -68,6 +72,7 @@ public class Worker : BackgroundService
         }
 
         await wallpaperTask;
+        await inactivityLockTask;
         _logger.LogInformation("OmniAsset Agent service stopped gracefully.");
     }
 
@@ -152,6 +157,30 @@ public class Worker : BackgroundService
                 catch (Exception ex)
                 {
                     _logger.LogWarning(ex, "Wallpaper policy sync failed: {Message}", ex.Message);
+                }
+            }
+        } while (await timer.WaitForNextTickAsync(stoppingToken));
+    }
+
+    private async Task RunInactivityLockLoopAsync(CancellationToken stoppingToken)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(30));
+        do
+        {
+            var creds = _vault.LoadCredentials();
+            if (creds != null)
+            {
+                try
+                {
+                    await _inactivityLockService.TickAsync(creds, stoppingToken);
+                }
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                {
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Inactivity lock evaluation failed: {Message}", ex.Message);
                 }
             }
         } while (await timer.WaitForNextTickAsync(stoppingToken));

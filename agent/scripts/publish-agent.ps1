@@ -70,6 +70,56 @@ if (Test-Path $HelperProj) {
 # Remove any residual .pdb files if produced by dependencies
 Get-ChildItem -Path $OutputDir -Filter "*.pdb" -File -ErrorAction SilentlyContinue | Remove-Item -Force
 
+# Optional Authenticode code signing (driven strictly by environment variables)
+$SignThumbprint = $env:OMNIASSET_SIGN_CERT_THUMBPRINT
+$SignPfxPath = $env:OMNIASSET_SIGN_PFX_PATH
+$SignPfxPassword = $env:OMNIASSET_SIGN_PFX_PASSWORD
+$SignTimestampUrl = if ([string]::IsNullOrWhiteSpace($env:OMNIASSET_SIGN_TIMESTAMP_URL)) { "http://timestamp.digicert.com" } else { $env:OMNIASSET_SIGN_TIMESTAMP_URL }
+
+if (-not [string]::IsNullOrWhiteSpace($SignThumbprint) -or -not [string]::IsNullOrWhiteSpace($SignPfxPath)) {
+    $SignTool = $null
+    $cmd = Get-Command signtool.exe -ErrorAction SilentlyContinue
+    if ($cmd) {
+        $SignTool = $cmd.Source
+    } else {
+        $kitCandidates = Get-ChildItem -Path "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue |
+            Sort-Object FullName -Descending
+        if ($kitCandidates) { $SignTool = $kitCandidates[0].FullName }
+    }
+
+    if ([string]::IsNullOrWhiteSpace($SignTool) -or -not (Test-Path $SignTool)) {
+        Write-Error "Authenticode signing was requested, but signtool.exe was not found in PATH or Windows Kits."
+        exit 1
+    }
+
+    $targetsToSign = @($AgentExe, $HelperExe) | Where-Object { Test-Path $_ }
+    foreach ($exe in $targetsToSign) {
+        Write-Host "Signing $exe with SHA-256..."
+        if (-not [string]::IsNullOrWhiteSpace($SignThumbprint)) {
+            & $SignTool sign /sha1 $SignThumbprint /fd SHA256 /tr $SignTimestampUrl /td SHA256 $exe
+        } else {
+            if (-not (Test-Path $SignPfxPath)) {
+                Write-Error "OMNIASSET_SIGN_PFX_PATH not found: '$SignPfxPath'"
+                exit 1
+            }
+            & $SignTool sign /f $SignPfxPath /p $SignPfxPassword /fd SHA256 /tr $SignTimestampUrl /td SHA256 $exe
+        }
+        if ($LASTEXITCODE -ne 0) {
+            Write-Error "signtool sign failed for $exe with exit code $LASTEXITCODE."
+            exit $LASTEXITCODE
+        }
+
+        & $SignTool verify /pa /q $exe
+        if ($LASTEXITCODE -ne 0) {
+            Write-Error "signtool verify /pa failed for $exe with exit code $LASTEXITCODE."
+            exit $LASTEXITCODE
+        }
+        Write-Host "Verified Authenticode signature on $exe"
+    }
+} else {
+    Write-Warning "[WARN] Unsigned build: set OMNIASSET_SIGN_CERT_THUMBPRINT or OMNIASSET_SIGN_PFX_PATH to Authenticode-sign executables."
+}
+
 # Copy lifecycle scripts into publish\win-x64\scripts so server artifact deploys stay complete
 $ScriptsOutDir = Join-Path $OutputDir "scripts"
 New-Item -ItemType Directory -Path $ScriptsOutDir -Force | Out-Null

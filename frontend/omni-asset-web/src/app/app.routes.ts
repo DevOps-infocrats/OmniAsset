@@ -16,6 +16,7 @@ import { SettingsComponent } from './pages/settings/settings.component';
 import { PlatformAdminComponent } from './pages/platform-admin/platform-admin.component';
 import { TenantOperationsComponent } from './pages/tenant-operations/tenant-operations.component';
 import { WallpapersComponent } from './pages/wallpapers/wallpapers.component';
+import { InactivityLockComponent } from './pages/inactivity-lock/inactivity-lock.component';
 
 export const routes: Routes = [
   { path: 'login', component: LoginComponent },
@@ -28,6 +29,7 @@ export const routes: Routes = [
   { path: 'employees/:id', component: EmployeeDetailComponent, canActivate: [authGuard] },
   { path: 'devices', component: DevicesComponent, canActivate: [authGuard] },
   { path: 'wallpapers', component: WallpapersComponent, canActivate: [wallpapersGuard] },
+  { path: 'inactivity-lock', component: InactivityLockComponent, canActivate: [wallpapersGuard] },
   { path: 'enrollment', component: EnrollmentComponent, canActivate: [authGuard] },
   { path: 'location-map', component: LocationMapComponent, canActivate: [authGuard] },
   { path: 'audit-logs', component: AuditLogsComponent, canActivate: [authGuard] },

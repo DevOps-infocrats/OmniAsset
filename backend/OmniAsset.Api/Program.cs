@@ -117,6 +117,7 @@ using (var scope = app.Services.CreateScope())
         if (db.Database.IsNpgsql())
         {
             await db.Database.EnsureCreatedAsync();
+            await PostgreSqlSchemaSync.EnsureSchemaUpToDateAsync(db);
         }
         else if (db.Database.IsRelational())
         {
