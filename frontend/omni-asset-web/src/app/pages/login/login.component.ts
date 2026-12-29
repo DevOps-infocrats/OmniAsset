@@ -302,49 +302,21 @@ export class LoginComponent {
     this.downloadingAgent.set(true);
     this.downloadError.set(null);
 
-    this.deviceService.downloadPublicAgentPackageZip(trimmedKey).subscribe({
-      next: res => {
-        this.downloadingAgent.set(false);
-        const blob = res.body;
-        if (!blob || blob.size === 0) {
-          this.downloadError.set('Downloaded installer was empty. Please try again.');
-          return;
-        }
-        const fileName = this.parseFileName(res.headers.get('Content-Disposition')) || 'OmniAsset-Agent-win-x64.zip';
-        const url = URL.createObjectURL(blob);
-        const anchor = document.createElement('a');
-        anchor.href = url;
-        anchor.download = fileName;
-        document.body.appendChild(anchor);
-        anchor.click();
-        anchor.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
-      },
-      error: err => {
-        this.downloadingAgent.set(false);
-        if (err.status === 0) {
-          this.downloadError.set('Server unreachable. Please ensure the OmniAsset API is running.');
-          return;
-        }
-        if (err.error instanceof Blob) {
-          err.error.text().then((text: string) => {
-            try {
-              const parsed = JSON.parse(text);
-              this.downloadError.set(parsed?.message || 'Unable to download agent package.');
-            } catch {
-              this.downloadError.set('Unable to download agent package.');
-            }
-          });
-          return;
-        }
-        this.downloadError.set(err.error?.message || 'Unable to download agent package.');
-      }
-    });
-  }
+    try {
+      const params = trimmedKey ? `?orgKey=${encodeURIComponent(trimmedKey)}` : '';
+      const url = `/api/v1/public/agent-package/zip${params}`;
 
-  private parseFileName(contentDisposition: string | null): string | null {
-    if (!contentDisposition) return null;
-    const match = /filename\*?=(?:UTF-8'')?["']?([^"';]+)["']?/i.exec(contentDisposition);
-    return match ? decodeURIComponent(match[1].trim()) : null;
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = 'OmniAsset-Agent-win-x64.zip';
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+
+      setTimeout(() => this.downloadingAgent.set(false), 1500);
+    } catch {
+      this.downloadingAgent.set(false);
+      this.downloadError.set('Unable to start installer download. Please try again.');
+    }
   }
 }

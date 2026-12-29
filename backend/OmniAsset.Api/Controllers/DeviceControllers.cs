@@ -217,7 +217,7 @@ public class DeviceEnrollmentController : ControllerBase
                     fileName.EndsWith(".pdb", StringComparison.OrdinalIgnoreCase))
                     continue;
 
-                archive.CreateEntryFromFile(filePath, fileName, CompressionLevel.Optimal);
+                archive.CreateEntryFromFile(filePath, fileName, CompressionLevel.Fastest);
             }
 
             // Include pre-configured zero-token appsettings.json (no admin/DB/JWT/device secrets)
@@ -228,7 +228,7 @@ public class DeviceEnrollmentController : ControllerBase
                 AutoEnroll = true,
                 AllowInsecureHttpInDev = allowInsecureHttp
             }, new JsonSerializerOptions { WriteIndented = true });
-            var cfgEntry = archive.CreateEntry("appsettings.json", CompressionLevel.Optimal);
+            var cfgEntry = archive.CreateEntry("appsettings.json", CompressionLevel.Fastest);
             using (var cfgStream = cfgEntry.Open())
             using (var writer = new StreamWriter(cfgStream, Encoding.UTF8))
             {
@@ -266,7 +266,7 @@ public class DeviceEnrollmentController : ControllerBase
                 timeout /t 3 /nobreak >nul
                 exit /b 0
                 """;
-            var batEntry = archive.CreateEntry("install.bat", CompressionLevel.Optimal);
+            var batEntry = archive.CreateEntry("install.bat", CompressionLevel.Fastest);
             using (var batStream = batEntry.Open())
             using (var batWriter = new StreamWriter(batStream, Encoding.ASCII))
             {
@@ -274,10 +274,10 @@ public class DeviceEnrollmentController : ControllerBase
             }
 
             // Include lifecycle scripts with normalized forward-slash paths
-            archive.CreateEntryFromFile(installScriptPath, "scripts/install-agent.ps1", CompressionLevel.Optimal);
+            archive.CreateEntryFromFile(installScriptPath, "scripts/install-agent.ps1", CompressionLevel.Fastest);
             var uninstallScriptPath = Path.Combine(scriptsDir, "uninstall-agent.ps1");
             if (System.IO.File.Exists(uninstallScriptPath))
-                archive.CreateEntryFromFile(uninstallScriptPath, "scripts/uninstall-agent.ps1", CompressionLevel.Optimal);
+                archive.CreateEntryFromFile(uninstallScriptPath, "scripts/uninstall-agent.ps1", CompressionLevel.Fastest);
         }
 
         ms.Position = 0;
