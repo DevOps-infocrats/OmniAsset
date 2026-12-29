@@ -51,4 +51,4 @@ Thumbs.db
 
 # Published Windows agent binaries (built via agent/scripts/publish-agent.ps1)
 agent/publish/**/*.exe
-agent/publish/**/*.zip
+
